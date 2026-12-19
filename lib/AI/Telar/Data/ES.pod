@@ -1,0 +1,166 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::Data::ES - datos en AI::Telar: conversión PDL, iterador de batches y lectores de MNIST
+y CIFAR-10 (traducción al español de L<AI::Telar::Data>, L<AI::Telar::Data::PDLIter>,
+L<AI::Telar::Data::MNIST>, L<AI::Telar::Data::CIFAR10>, L<AI::Telar::Data::OxfordPets> y L<AI::Telar::Data::ImageFolder>)
+
+=head1 AI::Telar::Data: conversión PDL <-> tensor
+
+  use AI::Telar::Data qw(pdl_to_tensor tensor_to_pdl);
+
+  my $t   = pdl_to_tensor($imagenes);    # PDL dims (N, C, H, W)  ->  Tensor NHWC [N, H, W, C]
+  my $pdl = tensor_to_pdl($t);           # Tensor [N, H, W, C]    ->  PDL dims (N, C, H, W)
+
+AI::Telar guarda los tensores como NHWC en orden de fila (los canales varían más rápido). La
+convención para los datos PDL del usuario es dims C<(N, C, H, W)>, como en MXNet. Estas dos funciones
+resuelven el formato en un solo lugar; L<AI::Telar::Peras> y el iterador las usan, así que casi nunca
+hace falta llamarlas.
+
+=over 4
+
+=item pdl_to_tensor($pdl, $ctx)
+
+PDL 4D C<(N, C, H, W)> a un Tensor float32 C<[N, H, W, C]> en la GPU. C<$ctx> es por defecto el contexto
+por defecto.
+
+=item tensor_to_pdl($tensor)
+
+Tensor 4D C<[N, H, W, C]> a un PDL float C<(N, C, H, W)>. Espera el trabajo pendiente de la GPU sobre el tensor.
+
+=item imagenet_normalize($x, mean => [...], std => [...])
+
+PDL C<(N, 3, H, W)> RGB en [0, 1] normalizado por canal como en ImageNet (media C<(0.485, 0.456, 0.406)>,
+desviación C<(0.229, 0.224, 0.225)>): la entrada que esperan los modelos preentrenados en ImageNet (ResNet,
+VGG, ...), p. ej. los importados con L<AI::Telar::Import::ONNX>.
+
+=back
+
+=head1 AI::Telar::Data::PDLIter: iterador de batches
+
+  use AI::Telar::Data::PDLIter;
+
+  my $it = AI::Telar::Data::PDLIter->new(
+      data       => $imagenes,     # PDL (N, C, H, W)
+      label      => $etiquetas,    # PDL (N, C', H', W'), p. ej. (N, 1, 1, 1) para índices de clase
+      mask       => $mascara,      # opcional, PDL (N, 1, H', W'): pesos por píxel de la salida
+      batch_size => 32,
+      shuffle    => 1,             # baraja en cada reset
+      last_batch => 'discard',     # o 'keep'
+  );
+
+  for my $epoca (1 .. 10) {
+      $it->reset;
+      while ($it->next_batch) {
+          my ($x, $mascara) = @{ $it->get_data };  # tensores en la GPU (mascara solo si se dio)
+          my ($y)           = @{ $it->get_label };
+          ...
+      }
+  }
+
+Corta batches de las pilas PDL y los convierte a tensores de GPU. Sin barajar, los batches convertidos se
+guardan y se reutilizan entre épocas. Las etiquetas solo deben tener el mismo número de muestras que los
+datos; la máscara debe coincidir en alto y ancho con la etiqueta (pondera la salida).
+
+El protocolo (C<reset>, C<next_batch>, C<get_data>, C<get_label>) es el que usa L<AI::Telar::Module/fit>,
+así que cualquier objeto que lo implemente sirve como fuente de datos.
+
+Métodos: C<new(%args)> (muere si con C<< last_batch => 'discard' >> no alcanza para un batch), C<reset>,
+C<next_batch> (falso al final de la época), C<get_data>, C<get_label>, C<num_samples>, C<batch_size>,
+C<num_batches>.
+
+=head1 AI::Telar::Data::MNIST
+
+  use AI::Telar::Data::MNIST qw(load_data load_mnist);
+
+  my ($x_train, $y_train, $x_test, $y_test) = load_data('data/mnist');
+  # x: PDL float (N, 1, 28, 28) escalado a [0,1]; y: PDL float (N) con las clases 0..9
+
+  my ($x, $y) = load_mnist('data/mnist', train => 0, limit => 1000);   # primeras 1000 de test
+
+Lee los archivos IDX originales (C<train-images-idx3-ubyte>, C<train-labels-idx1-ubyte>,
+C<t10k-images-idx3-ubyte>, C<t10k-labels-idx1-ubyte>), sin comprimir o C<.gz>, directo a PDL. El dataset no
+viene incluido; se puede bajar de L<https://storage.googleapis.com/cvdf-datasets/mnist/>.
+
+C<load_data($dir, %opciones)> devuelve C<($x_train, $y_train, $x_test, $y_test)>; C<load_mnist($dir, train => 1,
+%opciones)> devuelve C<($x, $y)> de un split. Opciones: C<< scale => 0 >> deja los píxeles en 0..255;
+C<< limit => $n >> carga solo las primeras C<$n> muestras (C<limit_test> para el test en C<load_data>).
+
+=head1 AI::Telar::Data::CIFAR10
+
+  use AI::Telar::Data::CIFAR10 qw(load_data class_names);
+
+  my ($x_train, $y_train, $x_test, $y_test) = load_data('data/cifar-10-batches-bin');
+  # x: PDL float (N, 3, 32, 32) escalado a [0,1]; y: PDL float (N) con las clases 0..9
+  my @nombres = class_names();           # airplane, automobile, ..., truck
+
+Lee la versión binaria de CIFAR-10 (C<data_batch_1.bin> .. C<data_batch_5.bin> y C<test_batch.bin>) directo a
+PDL. El dataset no viene incluido; se baja C<cifar-10-binary.tar.gz> de L<https://www.cs.toronto.edu/~kriz/cifar.html>.
+
+C<load_data($dir, %opciones)> devuelve C<($x_train, $y_train, $x_test, $y_test)> (50000 y 10000 muestras);
+C<load_batches(\@archivos, %opciones)> devuelve C<($x, $y)> de una lista de archivos C<.bin>; C<class_names>
+da los diez nombres en el orden de las etiquetas. Opciones: C<< scale => 0 >> y C<< limit => $n >>, como en MNIST.
+
+=head1 AI::Telar::Data::ImageFolder
+
+  use AI::Telar::Data::ImageFolder qw(load_image_folder split_dataset);
+
+  # MiDataset/shipsnet/class_0/*.png, MiDataset/shipsnet/class_1/*.png
+  my ($x, $y, $clases, $rutas) = load_image_folder('MiDataset/shipsnet', image_size => [80, 80]);
+  # x: PDL float (N, 3, 80, 80) en [0,1]; y: PDL float (N); $clases = ['class_0', 'class_1']
+
+  my %d = split_dataset($x, $y, train => 0.7, val => 0.15, test => 0.15, seed => 42, stratify => 1);
+  $model->fit($d{train}{x}, $d{train}{y}, validation_data => [ $d{val}{x}, $d{val}{y} ], ...);
+  my @rutas_test = map { $rutas->[$_] } $d{test}{index}->list;
+
+Como C<keras.utils.image_dataset_from_directory>, pero devuelve ndarrays de PDL listos para C<fit>. Las
+imágenes se leen una vez con L<Imager> (PNG, JPEG, BMP, GIF, TIFF, según las bibliotecas con que se
+compiló Imager).
+
+C<load_image_folder($dir, %opciones)> devuelve C<($x, $y, \@clases, \@rutas)>. La clase de una imagen es la
+subcarpeta de primer nivel bajo C<$dir> (las subcarpetas más profundas cuentan para esa clase); clases y
+archivos van ordenados, así que la misma carpeta da siempre los mismos arreglos. Opciones:
+C<< image_size => [H, W] >> (redimensiona; sin ella todas las imágenes deben medir lo mismo),
+C<< color_mode => 'rgb' >> o C<'grayscale'> (se descarta el canal alfa), C<< class_names => [...] >>,
+C<< extensions => [...] >>, C<< scale => 1 >>, C<< limit_per_class => $n >>. Un archivo ilegible da un error
+con su ruta.
+
+C<split_dataset($x, $y, train => 0.7, val => 0.15, test => 0.15, seed => 42, stratify => 1)> devuelve
+C<< (train => { x, y, index }, val => {...}, test => {...}) >>; las partes vacías se omiten. C<index> tiene las
+posiciones en los arreglos originales. Con C<stratify> cada clase se divide por separado, así que cada parte
+conserva la proporción de clases. Con C<< groups => \@g >> (un valor por muestra, por ejemplo la escena de la que se
+recortó la imagen) cada grupo entero va a una sola parte, así que no quedan casi-duplicados a ambos lados;
+los tamaños se aproximan a las proporciones y no se estratifica (conviene revisar el conteo de clases). Con C<seed> la división es determinista y no depende del generador
+aleatorio global de Perl (ni lo modifica).
+
+C<read_image($ruta, image_size => [H, W], color_mode => 'rgb', interpolation => 'bilinear')> devuelve
+C<($bytes, $H, $W)>: muestras de 8 bits fila a fila (RGB intercalado). Con C<< interpolation => 'nearest' >> se
+redimensiona copiando el píxel más cercano, como hace falta con las máscaras de clases.
+
+=head1 AI::Telar::Data::OxfordPets
+
+  use AI::Telar::Data::OxfordPets qw(load_data class_names);
+
+  my ($x_tv, $y_tv, $x_test, $y_test) = load_data('data/oxford-pets', image_size => [160, 160]);
+  # x: PDL float (N, 3, 160, 160) en [0,1]; y: PDL float (N, 1, 160, 160) con la clase de cada píxel
+  my @nombres = class_names();           # pet, background, border
+
+Oxford-IIIT Pet (Parkhi et al. 2012) para segmentación: fotos de 37 razas de perros y gatos y, por píxel, la clase
+mascota, fondo o borde (el "trimap"). Es el dataset del ejemplo de U-Net de Keras. No viene incluido: se bajan
+C<images.tar.gz> y C<annotations.tar.gz> de L<https://www.robots.ox.ac.uk/~vgg/data/pets/> y se descomprimen en
+C<$dir> (quedan C<$dir/images> y C<$dir/annotations>). Licencia CC BY-SA 4.0.
+
+C<load_data($dir, %opciones)> devuelve la división oficial: C<trainval> (3680 imágenes) y C<test> (3669), en
+ese orden, y como quinto y sexto valores los nombres de las imágenes de cada parte. Las fotos se
+redimensionan con interpolación bilineal y las máscaras con el vecino más cercano. Opciones:
+C<< image_size => [H, W] >> (por omisión 160x160, como Keras), C<< limit => $n >> (solo las primeras C<$n> de
+cada parte, sin caché), C<< cache => 1 >> (guarda los bytes ya redimensionados en C<$dir/telar_cache_*>, así la
+segunda carga no decodifica los JPEG; C<< cache => 0 >> lo evita) y C<< verbose => 1 >> (avance cada 500 imágenes).
+Un archivo ilegible se salta con un aviso.
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar::ES>, L<AI::Telar::Peras::ES>.
+
+=cut

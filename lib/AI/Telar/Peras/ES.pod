@@ -1,0 +1,473 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::Peras::ES - API de alto nivel al estilo Keras para deep learning en la GPU (Apple Metal) desde Perl
+(traducción al español de L<AI::Telar::Peras>)
+
+=head1 SINOPSIS
+
+  use PDL;
+  use AI::Telar::Peras qw(:all);
+  use AI::Telar::Data::MNIST qw(load_data);
+
+  set_random_seed(42);
+  my ($x_train, $y_train, $x_test, $y_test) = load_data('data/mnist');   # x: (N,1,28,28), y: (N)
+
+  my $inp = Input(shape => [28, 28, 1]);
+  my $x   = MaxPooling2D(2)->(Conv2D(32, 3, activation => 'relu')->($inp));
+  $x      = MaxPooling2D(2)->(Conv2D(64, 3, activation => 'relu')->($x));
+  $x      = Dropout(0.5)->(Flatten()->($x));
+  my $out = Dense(10, activation => 'softmax')->($x);
+
+  my $model = Model(inputs => $inp, outputs => $out, name => 'mnist_cnn');
+  $model->summary;
+  $model->compile(optimizer => Adam(learning_rate => 1e-3),
+                  loss      => 'sparse_categorical_crossentropy',
+                  metrics   => ['accuracy']);
+  my $history = $model->fit($x_train, $y_train, batch_size => 128, epochs => 5,
+                            validation_data => [ $x_test, $y_test ]);
+
+  my $r     = $model->evaluate($x_test, $y_test);       # { loss => ..., accuracy => ... }
+  my $probs = $model->predict($x_test);                 # PDL (N, 10)
+  $model->save('mnist_cnn');                            # mnist_cnn.json + mnist_cnn.params
+  my $again = load_model('mnist_cnn');
+
+=head1 DESCRIPCIÓN
+
+Peras ("Perl + Keras", y también la fruta) es la capa de alto nivel de L<AI::Telar>. Sigue la API
+funcional de Keras: las capas son objetos, llamar a una capa sobre un tensor simbólico la conecta, y un
+C<Model> se define por sus entradas y salidas. Todo corre en la GPU con Metal: forward, backward, pérdidas
+y actualización del optimizador. Los datos entran y salen como ndarrays de L<PDL>.
+
+Por dentro, cada capa emite nodos del grafo de bajo nivel (L<AI::Telar::DSL>, al estilo MXNet), y el
+modelo se entrena con L<AI::Telar::Module>. Los dos niveles siguen disponibles; C<< $model->module >>
+da acceso al módulo subyacente.
+
+Peras no está afiliado a Keras; toma prestada su API conocida para que los modelos se lean igual.
+
+=head2 Tensores, formas y datos
+
+=over 4
+
+=item * Las formas que reciben las capas no incluyen el batch: C<(H, W, C)> para imágenes, C<(D)> para
+vectores. Internamente las imágenes van con los canales al final (NHWC), como en Keras.
+
+=item * Los datos de C<fit>, C<evaluate> y C<predict> son ndarrays de PDL. Por defecto
+(C<< data_format => 'channels_first' >>) las imágenes tienen dims PDL C<(N, C, H, W)>, los vectores
+C<(N, D)>, las secuencias C<(N, L, C)> y las etiquetas de clase C<(N)>. Con C<< data_format => 'channels_last' >>
+las imágenes tienen dims PDL C<(C, W, H, N)>, las secuencias C<(C, L, N)> y los vectores C<(D, N)>: el mismo
+orden en memoria que un arreglo de Keras/NumPy.
+
+=item * C<predict> devuelve el mismo formato: C<(N, C, H, W)> para salidas de imagen, C<(N, L, C)> para salidas de
+secuencia, C<(N, D)> para salidas
+vectoriales.
+
+=back
+
+=head2 Llamar a las capas
+
+Cada constructor de capa devuelve un objeto que se llama como una función:
+
+  my $conv = Conv2D(16, 3, padding => 'same');
+  my $y = $conv->($x);          # conectar
+  my $z = $conv->($y);          # llamar de nuevo a la misma capa comparte sus pesos
+
+Los constructores aceptan argumentos posicionales al estilo Keras para las opciones principales
+(C<Conv2D(16, 3)> significa C<< filters => 16, kernel_size => 3 >>) y argumentos con nombre para el resto.
+Toda capa acepta C<< name => '...' >>; si no, los nombres se generan como en Keras (C<conv2d>, C<conv2d_1>, ...).
+
+=head1 CAPAS
+
+=over 4
+
+=item Input(shape => [H, W, C] | [L, C] | [D], name => ...)
+
+Entrada del modelo. Devuelve un tensor simbólico (no una capa).
+
+=item Conv2D(filters, kernel_size, strides => 1, padding => 'valid', dilation_rate => 1, activation => undef, use_bias => 1)
+
+Convolución 2D. C<kernel_size>, C<strides> y C<dilation_rate> son un número o C<[h, w]>. C<padding> es
+C<'valid'>, C<'same'> (regla de TensorFlow) o explícito C<[arriba, izquierda, abajo, derecha]>.
+
+=item SeparableConv2D(filters, kernel_size, strides => 1, padding => 'valid', dilation_rate => 1, activation => undef, use_bias => 1)
+
+Convolución por canal (un filtro kh x kw por canal, sin bias) seguida de una convolución 1x1, como en Keras.
+Solo C<< depth_multiplier => 1 >>. El kernel por canal se guarda como una convolución C -> C con ceros fuera de la
+diagonal canal-canal (siguen en cero al entrenar): funciona en todos los backends y se exporta a ONNX como una Conv
+común; cuesta C veces el cálculo de un kernel depthwise dedicado.
+
+=item DepthwiseConv2D(kernel_size, strides => 1, padding => 'valid', dilation_rate => 1, activation => undef, use_bias => 1)
+
+Un filtro kh x kw por canal (la salida conserva la cantidad de canales), como en Keras. Solo
+C<< depth_multiplier => 1 >>; se guarda igual que la parte por canal de SeparableConv2D.
+
+=item Conv2DTranspose(filters, kernel_size, strides => 1, padding => 'valid', activation => undef, use_bias => 1)
+
+Convolución transpuesta.
+
+=item Dense(units, activation => undef, use_bias => 1)
+
+Capa densa sobre el último eje (sobre una imagen actúa por píxel, como en Keras).
+
+=item Flatten()
+
+C<(H, W, C)> a C<(H*W*C)>, en orden de canales al final. No cuesta nada: es una vista, no copia.
+
+=item Reshape([D] | [H, W, C])
+
+Cambia la forma sin el batch; una dimensión puede ser C<-1>.
+
+=item MaxPooling2D(pool_size = 2, strides => pool_size, padding => 'valid')
+
+=item AveragePooling2D(pool_size = 2, strides => pool_size, padding => 'valid')
+
+El relleno no cuenta en el promedio (comportamiento de Keras).
+
+=item GlobalAveragePooling2D(), GlobalMaxPooling2D()
+
+C<(H, W, C)> a C<(C)>.
+
+=item Conv1D(filters, kernel_size, strides => 1, padding => 'valid', dilation_rate => 1, activation => undef, use_bias => 1)
+
+Convolución 1D sobre secuencias C<(L, C)> (por ejemplo ADN en one-hot, C = 4). C<kernel_size>, C<strides> y
+C<dilation_rate> son números. C<padding> es C<'valid'>, C<'same'> o C<'causal'> (relleno solo a la izquierda,
+C<(kernel_size - 1) * dilation_rate>, así la salida en la posición t solo ve entradas hasta t).
+
+=item MaxPooling1D(pool_size = 2, strides => pool_size, padding => 'valid'), AveragePooling1D(...)
+
+=item GlobalAveragePooling1D(), GlobalMaxPooling1D()
+
+C<(L, C)> a C<(C)>. C<GlobalMaxPooling1D> después de una C<Conv1D> responde "¿aparece el patrón en alguna parte
+de la secuencia?", la forma habitual de detectar motivos.
+
+=item BatchNormalization(momentum => 0.99, epsilon => 1e-3)
+
+Por canal. Usa las estadísticas del batch al entrenar y las medias móviles en inferencia
+(C<predict>, C<evaluate>, validación). Cuenta C<4*C> parámetros (gamma, beta y las dos medias móviles).
+Una C<ReLU> a continuación se fusiona en el mismo kernel de GPU.
+
+=item InstanceNormalization(epsilon => 1e-3)
+
+Por muestra y canal.
+
+=item Dropout(rate)
+
+Dropout invertido, activo solo al entrenar. La máscara se deriva en la GPU de una semilla por paso, así que
+no ocupa memoria y es reproducible con C<set_random_seed>.
+
+=item Activation(nombre), ReLU(), Softmax()
+
+C<nombre> es uno de C<relu>, C<sigmoid>, C<tanh>, C<softmax> (sobre el último eje). Las capas con la opción
+C<activation> aceptan los mismos nombres.
+
+=item Embedding(input_dim, output_dim)
+
+Ids enteros (L) a vectores (L, output_dim); inicio uniforme en [-0.05, 0.05] como Keras. Un id fuera de
+0..input_dim-1 es un error.
+
+=item PositionEmbedding(sequence_length)
+
+Como keras_hub.layers.PositionEmbedding: para una entrada (L, D) entrega el embedding aprendido de las posiciones
+0..L-1, (L, D); se suma a la entrada con Add.
+
+=item LayerNormalization(epsilon => 1e-3)
+
+Normaliza el último eje, con gamma y beta.
+
+=item MultiHeadAttention(num_heads, key_dim, value_dim => key_dim, dropout => 0, use_bias => 1, output_shape => dim de query, use_causal_mask => 0)
+
+Como Keras: C<< $mha->($query, $value [, $key]) >>, autoatención C<< $mha->($x, $x) >>. Mismos parámetros y
+disposición (proyecciones query, key, value y salida). C<< use_causal_mask => 1 >> (aquí una opción de la capa; en
+Keras va en la llamada) deja que cada posición atienda solo a sí misma y a las anteriores, para decodificadores causales.
+
+=item LSTM(units, return_sequences => 0), GRU(units, return_sequences => 0)
+
+Capas recurrentes como Keras (mismo orden de compuertas, disposición de parámetros e inicio: kernel Glorot,
+recurrente ortogonal, bias de olvido de LSTM en 1; GRU con C<< reset_after => 1 >>). Una secuencia (L, C) da
+(L, units) con C<return_sequences>, si no el último estado (units). Desenrolladas en el tiempo con operaciones de
+tensores (retropropagación en el tiempo); sirven para secuencias de cientos de pasos.
+
+=item Bidirectional(capa, merge_mode => 'concat')
+
+Recorre la secuencia con una LSTM o GRU hacia adelante y hacia atrás (las salidas hacia atrás quedan en su posición
+original, como Keras) y concatena ambas por el último eje.
+
+=item Add(), Concatenate()
+
+Suma elemento a elemento de dos tensores de igual forma; concatenación de dos tensores por el último eje.
+Se llaman con dos tensores: C<< Add()->($a, $b) >>.
+
+=item UnitNormalization(epsilon => 1e-8)
+
+C<x / sqrt(sum(x**2) + epsilon)> sobre el último eje.
+
+=item UpSampling2D(size => 2)
+
+Agranda imágenes por 2 en alto y ancho repitiendo cada píxel (vecino más cercano; por ahora solo
+C<size =E<gt> 2>).
+
+=item ZeroPadding2D(padding), Cropping2D(cropping)
+
+Rellenan con ceros o recortan imágenes en alto y ancho. La cantidad es C<n> (los cuatro lados), C<[nh, nw]>
+(simétrico) o C<[[arriba, abajo], [izquierda, derecha]]>, como en Keras. Corren en la GPU; el gradiente de una es la
+otra.
+
+=back
+
+=head1 MODELO
+
+=head2 Model(inputs => $entrada, outputs => $salida, name => 'model')
+
+Por ahora una entrada y una salida.
+
+=head2 Sequential(Input(shape => [...]), capa, capa, ..., name => 'sequential')
+
+Un modelo en línea recta, como C<keras.Sequential>: cada capa recibe la salida de la anterior. Es un C<Model>
+común (C<compile>, C<fit>, C<evaluate>, C<predict>, C<summary>, C<save>, C<save_onnx>); solo cambia cómo se arma.
+La primera pieza es C<Input(shape =E<gt> [...])>, o se da C<input_shape =E<gt> [...]>; las capas también pueden ir
+en un arreglo (C<Sequential([ ... ], name =E<gt> 'cnn')>) o agregarse una a una con C<add>:
+
+  my $m = Sequential(Input(shape => [28, 28, 1]),
+                     Conv2D(32, 3, activation => 'relu'), MaxPooling2D(2),
+                     Flatten(), Dense(10, activation => 'softmax'));
+
+  my $m = Sequential(input_shape => [28, 28, 1], name => 'cnn');
+  $m->add(Conv2D(32, 3, activation => 'relu'));
+  $m->add(MaxPooling2D(2));
+
+C<add> va antes de entrenar o predecir (después, los pesos ya existen y es un error). Las capas de varias entradas
+(C<Add>, C<Concatenate>) requieren la API funcional. C<load_model> devuelve un modelo guardado desde un
+C<Sequential> como C<Model>, que se comporta igual.
+
+=head2 compile(optimizer => ..., loss => ..., metrics => [...])
+
+=over 4
+
+=item optimizer
+
+C<Adam(...)>, C<AdamW(...)>, C<SGD(...)>, o los textos C<'adam'> / C<'sgd'>. Ver L</OPTIMIZADORES>.
+
+=item loss
+
+C<'mse'>, C<'binary_crossentropy'>, C<'sparse_categorical_crossentropy'>, C<'categorical_crossentropy'>, o un objeto de pérdida
+(ver L</PÉRDIDAS>).
+
+=item metrics
+
+C<'mse'> y C<'mae'> con pérdidas de regresión; C<'accuracy'> (o C<'acc'>) con entropía cruzada.
+
+=back
+
+=head2 fit($x, $y, %opciones)
+
+Entrena y devuelve un objeto historial; C<< $h->history >> es un hash de arreglos por época (C<loss>,
+métricas, C<val_*>, C<learning_rate>, C<time>). Opciones:
+
+  batch_size      => 32
+  epochs          => 1
+  shuffle         => 1
+  validation_data => [ $x_val, $y_val ]     # o validation_split => 0.2 (las últimas muestras)
+  sample_weight   => $w                     # pesos por muestra/píxel, PDL (N, 1, H, W)
+  callbacks       => [ ... ]
+  augment         => [ RandomFlip('horizontal'), ... ]   # solo batches de entrenamiento; ver AUMENTACIÓN
+  data_format     => 'channels_first'
+  verbose         => 1
+
+En el entrenamiento se omite el último batch incompleto; la validación cuenta todas las muestras.
+
+=head2 evaluate($x, $y, batch_size => ..., sample_weight => ...)
+
+Devuelve C<< { loss => ..., <métrica> => ... } >> en modo inferencia (sin dropout, medias móviles de BatchNorm).
+
+Todas las muestras cuentan: si C<N> no es múltiplo de C<batch_size>, el último batch se rellena y el relleno no
+entra en la pérdida ni en las métricas.
+
+=head2 predict($x, batch_size => ..., data_format => ...)
+
+Devuelve un PDL; con una salida softmax, las probabilidades de cada clase C<(N, K)>.
+
+=head2 summary
+
+Imprime las capas, formas de salida, número de parámetros y conexiones; devuelve el total de parámetros.
+C<summary_pretty> imprime en cambio los nodos del grafo subyacente.
+
+=head2 save($ruta), load_model($ruta)
+
+C<save> escribe la arquitectura en C<$ruta.json> y los pesos (incluidas las medias móviles de BatchNorm) en
+C<$ruta.params>. C<load_model> reconstruye el modelo a partir de ambos. Los dos formatos (claves del JSON, nombres y
+formas de los parámetros, orden de los bytes) están descritos en F<docs/FORMATO.md>.
+
+=head2 save_onnx($archivo, batch_size => N)
+
+Exporta el modelo a ONNX (opset 13, NCHW, pesos incluidos) para usarlo en otros entornos; ver
+L<AI::Telar::Export::ONNX> y la sección 4 de F<docs/FORMATO.md> (capas soportadas y conversiones).
+
+=head2 module
+
+El L<AI::Telar::Module> subyacente (disponible después del primer C<fit>, C<evaluate> o C<predict>).
+
+=head1 OPTIMIZADORES
+
+=over 4
+
+=item Adam(learning_rate => 1e-3, beta_1 => 0.9, beta_2 => 0.999, epsilon => 1e-8)
+
+=item AdamW(learning_rate => 1e-3, weight_decay => 0.004, ...)
+
+Adam con weight decay desacoplado (C<< theta <- theta * (1 - lr * wd) >> antes del paso de Adam).
+
+=item RMSprop(learning_rate => 1e-3, rho => 0.9, epsilon => 1e-7)
+
+Como Keras (sin momentum ni centrado): C<< v = rho·v + (1 - rho)·g² >>, C<< w -= lr·g / (sqrt(v) + epsilon) >>.
+
+=item SGD(learning_rate => ...)
+
+=back
+
+C<learning_rate> puede ser un número o un schedule, evaluado en cada paso del optimizador:
+
+=over 4
+
+=item ExponentialDecay(initial_learning_rate, decay_steps, decay_rate, staircase => 0)
+
+=item CosineDecay(initial_learning_rate, decay_steps, alpha => 0, warmup_target => undef, warmup_steps => 0)
+
+Warmup lineal opcional desde C<initial_learning_rate> hasta C<warmup_target>, y luego decaimiento coseno
+hasta C<alpha> veces el pico.
+
+=item PiecewiseConstantDecay(boundaries => [...], values => [...])
+
+=back
+
+=head1 PÉRDIDAS
+
+=over 4
+
+=item C<'mse'>
+
+=item MeanSquaredError(), MeanAbsoluteError(), Huber(delta => 1)
+
+Pérdidas de regresión, también por nombre: C<'mse'> (C<'mean_squared_error'>), C<'mae'> (C<'mean_absolute_error'>),
+C<'huber'>. Huber es cuadrática para errores hasta C<delta> y lineal más allá, así que los valores atípicos pesan menos
+que con MSE. Todas son promedios sobre cada valor de salida; C<sample_weight> no se les aplica (como a C<'mse'>).
+
+=item MaskedMSE(grad_beta => 0)
+
+Error cuadrático medio ponderado por C<sample_weight> (una máscara por píxel), más C<grad_beta> veces el
+error enmascarado de los gradientes espaciales.
+
+=item BinaryCrossentropy(from_logits => 0)
+
+Entropía cruzada binaria para objetivos en [0, 1] (una o varias salidas independientes, o imágenes). Con
+C<< from_logits => 0 >> la salida del modelo debe ser un sigmoid; la pérdida se calcula sobre sus logits de
+entrada, lo que es numéricamente estable y evita que el gradiente desaparezca cuando el sigmoid se satura (con
+C<'mse'> y salida sigmoid el gradiente se multiplica por y(1-y), y un modelo puede quedar atrapado prediciendo 0).
+También C<'binary_crossentropy'>. Se combina con C<sample_weight> y con las métricas C<mse> / C<mae>.
+
+=item SparseCategoricalCrossentropy(from_logits => 0)
+
+Las etiquetas son índices de clase C<(N)>. Con C<< from_logits => 0 >> la salida del modelo debe ser un
+softmax; la pérdida se calcula sobre sus logits de entrada en un kernel de GPU fusionado y numéricamente
+estable.
+
+=item CategoricalCrossentropy(from_logits => 0)
+
+Etiquetas one-hot (o suaves) C<(N, K)>.
+
+=back
+
+=head1 CALLBACKS
+
+=over 4
+
+=item EarlyStopping(monitor => 'loss', patience => 5, mode => 'auto', restore_best_weights => 0)
+
+C<mode> C<'auto'> maximiza los monitores que contienen C<acc> y minimiza el resto.
+
+=item ModelCheckpoint($ruta, monitor => 'loss', save_best_only => 1, mode => 'auto')
+
+C<{epoch}> en C<$ruta> se reemplaza por el número de época.
+
+=item LearningRateScheduler(sub { my ($epoch, $lr) = @_; ... })
+
+Fija el learning rate al comienzo de cada época.
+
+=item ReduceLROnPlateau(monitor => 'val_loss', factor => 0.1, patience => 10, min_delta => 1e-4, cooldown => 0, min_lr => 0)
+
+=item LambdaCallback(on_epoch_end => sub { my ($epoch, $logs, $model) = @_; ... })
+
+=back
+
+=head1 AUMENTACIÓN
+
+Se pasan a C<fit> como C<< augment => [ ... ] >> (una o una lista, que se aplican en orden) y se usan solo en los
+batches de entrenamiento: no son parte del modelo, así que C<predict>, C<save> y C<save_onnx> no cambian. En
+segmentación, si la etiqueta (o C<sample_weight>) es una imagen del mismo alto y ancho que la entrada, recibe la
+misma transformación que su imagen; una etiqueta de clasificación no se toca.
+
+=over
+
+=item RandomFlip(mode = 'horizontal')
+
+Voltea cada imagen con probabilidad 1/2: C<'horizontal'> (izquierda-derecha), C<'vertical'> o
+C<'horizontal_and_vertical'>.
+
+=item RandomCrop(padding => 4)
+
+Desplaza cada imagen hasta C<padding> píxeles en alto y ancho, como recortar al tamaño original una copia rellenada
+(la receta de CIFAR). El borde que entra vale 0 en la imagen y en C<sample_weight> (no cuenta en la pérdida) y repite
+el borde en una máscara de clases.
+
+=item un sub
+
+C<< sub { my ($xb, $yb, $mb) = @_; ...; return $xb } >> recibe el batch como PDL C<(B, C, H, W)> y devuelve la entrada
+transformada, o C<($xb, $yb)> para transformar también las etiquetas. Se puede mezclar con las anteriores en la lista.
+
+=back
+
+=head1 FUNCIONES
+
+=head2 set_random_seed($semilla)
+
+Fija los generadores de Perl y de PDL: inicialización de pesos, máscaras de dropout, barajado y C<random>
+de PDL. Los kernels de GPU son deterministas, así que la misma semilla reproduce el entrenamiento bit a bit.
+
+=head1 EXPORTACIONES
+
+Nada por defecto. Tags: C<:layers>, C<:models>, C<:optimizers> (incluye los schedules), C<:losses>,
+C<:callbacks>, C<:utils>, C<:all>.
+
+=head1 EJEMPLOS
+
+=over 4
+
+=item F<examples/train_mnist_peras.pl>
+
+CNN sobre MNIST; cerca de 99% de accuracy en test en pocas épocas (variante C<bn> con BatchNorm y Dropout).
+
+=item F<examples/train_cifar10_peras.pl>
+
+VGG pequeña sobre CIFAR-10 con BatchNorm, Dropout, AdamW y decaimiento coseno; cerca de 86% de accuracy en
+test en 15 épocas.
+
+=back
+
+=head1 REQUISITOS
+
+macOS con GPU Metal (se recomienda Apple Silicon); macOS 12 o posterior para la ruta de convolución con MPSGraph.
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar::Peras> (versión original en inglés), L<AI::Telar>, L<AI::Telar::DSL>,
+L<AI::Telar::Module>, L<AI::Telar::Data::MNIST>, L<AI::Telar::Data::CIFAR10>.
+
+=head1 AUTOR
+
+Marcelo
+
+=head1 LICENCIA
+
+Los mismos términos que Perl.
+
+=cut

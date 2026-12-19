@@ -1,0 +1,59 @@
+package AI::Telar::Backend::CPU::Context;
+# Contexto del backend de CPU (B3, 2026-11-27). Lo común (contadores, get_statistics, ...) está en AI::Telar::Context.
+use 5.020;
+use strict;
+use warnings;
+use Carp;
+use parent 'AI::Telar::Context';
+
+our $VERSION = '0.10';
+
+sub new {
+    my ($class, $device_id) = @_;
+    $device_id //= 0;
+    my $d = AI::Telar::Backend::XS::list_devices() // [];
+    croak "CPU: dispositivo $device_id no existe" unless $d->[$device_id];
+    my $self = bless {
+        device          => AI::Telar::Backend::CPU::Device->new($device_id, $d->[$device_id]),
+        _native_context => AI::Telar::Backend::XS::_create_metal_context($device_id),   # nombre histórico del XS
+        is_active       => 1,
+        tensor_count    => 0,
+        memory_usage    => 0,
+    }, $class;
+    return $self;
+}
+
+sub synchronize { $_[0] }   # todo es síncrono
+sub clear_cache { $_[0] }
+
+sub DESTROY {
+    my ($self) = @_;
+    if ($self->{is_active} && $self->{_native_context}) {
+        AI::Telar::Backend::XS::_destroy_metal_context($self->{_native_context});
+        $self->{is_active} = 0;
+    }
+}
+
+package AI::Telar::Backend::CPU::Device;
+# Dispositivo del backend de CPU: lo que el contexto y AI::Telar::Backend::set_device le piden.
+sub new             { my ($class, $id, $info) = @_; bless { id => $id, info => $info }, $class }
+sub get_id          { $_[0]{id} }
+sub get_name        { $_[0]{info}{name} }
+sub get_memory_size { $_[0]{info}{memory} }
+sub get_info        { +{ %{ $_[0]{info} }, id => $_[0]{id} } }
+
+1;
+
+__END__
+
+=encoding UTF-8
+
+=head1 NAME
+
+AI::Telar::Backend::CPU::Context - compute context of the CPU backend
+
+=head1 DESCRIPTION
+
+Subclass of L<AI::Telar::Context>. Created by C<AI::Telar::Backend::CPU::get_default_context>.
+
+=cut

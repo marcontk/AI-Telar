@@ -1,0 +1,118 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::Import::ONNX - ejecutar modelos ONNX preentrenados (PyTorch, TensorFlow, MXNet, ...) en Telar
+
+=head1 SINOPSIS
+
+  use PDL;
+  use AI::Telar::Import::ONNX;
+
+  # leer, convertir y ejecutar en la GPU
+  my $net = AI::Telar::Import::ONNX::load_model('resnet18-v1-7.onnx', batch_size => 8);
+  my $logits = $net->predict($x);              # $x: PDL (N, 3, 224, 224) -> PDL (N, 1000)
+
+  # inspeccionar un modelo
+  my $m = AI::Telar::Import::ONNX::read_onnx('resnet18-v1-7.onnx');
+  my $s = AI::Telar::Import::ONNX::summary($m);
+  print join(', ', map { "$_=$s->{ops}{$_}" } sort keys %{ $s->{ops} }), "\n";
+
+  # ejecución de referencia en PDL puro (CPU), para validar una conversión
+  my $ref = AI::Telar::Import::ONNX::run_reference($m, $x);   # dims ONNX invertidas: (1000, N)
+
+=head1 DESCRIPCIÓN
+
+ONNX es el formato de intercambio al que exportan la mayoría de los frameworks.
+Este módulo lee un archivo C<.onnx> con un decodificador protobuf propio (Perl
+puro, sin Python ni biblioteca de protobuf), convierte el grafo en un
+L<AI::Telar::Module> y lo ejecuta en la GPU. Entradas y salidas siguen la
+convención de usuario de Telar: PDL con dims C<(N, C, H, W)>; por dentro la
+red corre en NHWC.
+
+Durante la conversión:
+
+=over
+
+=item * los pesos de las convoluciones pasan de C<OIHW> (ONNX) a C<HWIO> (Telar);
+
+=item * un C<BatchNormalization> que sigue a una convolución se funde en sus pesos y
+sesgo (inferencia), y un C<Add> de una constante (un sesgo, como exporta CNTK) se
+funde en la convolución o capa densa anterior;
+
+=item * después de un C<Flatten>/C<Reshape> de un mapa NCHW, las filas de la capa
+densa siguiente se reordenan al orden de aplanado NHWC;
+
+=item * los modelos exportados con lote fijo 1 (p. ej. C<Reshape> a C<[1, 256]>)
+corren con cualquier C<batch_size>.
+
+=back
+
+=head2 Operaciones soportadas
+
+C<Conv> (C<group = 1>, strides, dilataciones, pads explícitos, C<auto_pad>
+C<SAME_UPPER>/C<VALID>), C<BatchNormalization> (después de una convolución),
+C<Relu>, C<Sigmoid>, C<Tanh>, C<Softmax>, C<Add>/C<Sum>, C<MaxPool>,
+C<AveragePool>, C<GlobalAveragePool>, C<GlobalMaxPool>, C<Flatten>,
+C<Reshape> (a 2D o de constantes), C<Gemm>, C<MatMul>, C<Dropout> e
+C<Identity> (en inferencia: identidad).
+
+Eso cubre las CNN clásicas como ResNet. Todavía no: convoluciones por grupos o
+depthwise (MobileNet, EfficientNet), pesos en archivos externos, pooling con
+C<ceil_mode>, C<auto_pad SAME_LOWER>, C<Gemm> con C<transA>, modelos con más de
+una entrada. Una operación no soportada detiene la conversión con un mensaje que
+la nombra.
+
+=head1 FUNCIONES
+
+=head2 load_model($archivo_o_modelo, batch_size => 1, image_size => [H, W], num_classes => K, freeze => "backbone")
+
+C<image_size> arma la red para otro tamaño de entrada que el declarado en el modelo (las capas convolucionales
+admiten cualquier tamaño; el pooling global y las formas se fijan al armar la red). C<num_classes> reemplaza la
+última capa densa por una nueva con K salidas y congela el resto (C<< freeze => "none" >> no congela); después
+C<< $net->fit($x, $y, epochs => ..., learning_rate => ..., validation_data => [$xv, $yv]) >> la entrena (entropía
+cruzada sobre los logits), y C<< $net->unfreeze >> permite ajustar la red completa.
+
+Lee (si recibe un nombre de archivo) y convierte. Devuelve un objeto con
+C<< ->predict($x) >> (C<(N, D)> si la salida es un vector, si no
+C<(N, C, H, W)>) y C<< ->module >> (el L<AI::Telar::Module> de abajo).
+
+=head2 read_onnx($archivo)
+
+Decodifica el archivo. Devuelve C<{ ir_version, opset, producer_name, graph }>;
+el grafo tiene C<nodes> (C<op>, C<name>, C<inputs>, C<outputs>, C<attrs>),
+C<initializers> (por nombre: C<dims>, C<data_type>, C<raw> o C<data>),
+C<inputs>, C<data_inputs> (las entradas que no son pesos) y C<outputs>
+(C<name>, C<elem_type>, C<shape>).
+
+=head2 summary($modelo)
+
+Conteos: nodos, parámetros, operaciones usadas, entradas y salidas.
+
+=head2 to_module($modelo, batch_size => 1)
+
+Convierte un modelo ya leído (ver C<load_model>).
+
+=head2 run_reference($modelo, $x)
+
+Ejecuta el grafo ONNX en PDL puro en la CPU, en NCHW, sin pasar por Telar.
+C<$x> es un PDL C<(N, C, H, W)>; el resultado tiene las dims ONNX invertidas
+(como las guarda PDL), p. ej. C<(1000, N)>. Lo usan C<t/51-onnx.t> y
+C<tools/onnx_check.pl> para validar conversiones.
+
+=head2 tensor_to_pdl($tensor), tensor_values($tensor)
+
+Un inicializador como PDL float (dims = dims ONNX invertidas), o como lista
+plana de Perl (tensores chicos: formas, ejes).
+
+=head1 HERRAMIENTAS
+
+  perl -Mblib tools/onnx_check.pl modelo.onnx [N] [--capas]   # Telar contra la referencia (por nodo con --capas)
+  perl -Mblib tools/onnx_classify.pl resnet18-v1-7.onnx imagenet_classes.txt foto.jpg
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar>, L<AI::Telar::Module>, L<AI::Telar::Import::ONNX>
+(inglés), L<https://onnx.ai>.
+
+=cut

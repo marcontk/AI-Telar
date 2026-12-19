@@ -1,0 +1,15 @@
+TYPEMAP
+MT_Tensor *    T_MT_TENSOR
+
+INPUT
+T_MT_TENSOR
+    if (SvROK($arg)) {
+        $var = INT2PTR(MT_Tensor *, SvIV(SvRV($arg)));
+    } else {
+        $var = INT2PTR(MT_Tensor *, SvIV($arg));
+    }
+
+OUTPUT
+T_MT_TENSOR
+    sv_setiv($arg, PTR2IV($var));
+    $arg = newRV_noinc($arg);

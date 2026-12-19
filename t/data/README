@@ -1,0 +1,3 @@
+mnist-8.onnx: modelo MNIST de la colección oficial ONNX Model Zoo
+(validated/vision/classification/mnist, opset 8, exportado desde CNTK), licencia MIT.
+Lo usa t/51-onnx.t para validar AI::Telar::Import::ONNX.

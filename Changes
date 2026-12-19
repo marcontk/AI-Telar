@@ -1,0 +1,20 @@
+Revision history for AI-Telar
+
+0.10  2026-12-17
+        - Initial release.
+        - Three compute backends behind one interface: Apple Metal, CUDA and a portable CPU
+          backend. The CUDA backend bridges unimplemented operations to the CPU one.
+        - Peras: a Keras-style high-level API (Input, layers, Model, compile, fit, evaluate,
+          predict, callbacks, save and load), optional on top of the engine.
+        - Define-by-run automatic differentiation (AI::Telar::Autograd), with layers, SGD,
+          Adam and AdamW, and second-order forward mode (AI::Telar::Autograd::Jet) for
+          physics-informed networks.
+        - ONNX reader and writer in pure Perl: imports third-party models (ResNet, MobileNet
+          with depthwise convolutions and ReLU6, MiniLM) and exports every Peras layer. A
+          reference implementation of the ONNX graph in plain PDL validates the conversion
+          without another framework.
+        - Fused LSTM and GRU kernels on the three backends.
+        - Data loaders for MNIST, CIFAR-10, Oxford Pets, image folders and time-series
+          windows; biological sequences (AI::Telar::Bio), with or without BioPerl; sentence
+          embeddings and semantic search (AI::Telar::Text::SentenceEncoder).
+        - About 7,000 tests, run on all three backends.

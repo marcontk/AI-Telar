@@ -1,0 +1,99 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::DSL::ES - construir grafos de AI::Telar con operaciones con nombre (al estilo MXNet)
+(traducción al español de L<AI::Telar::DSL>)
+
+=head1 SINOPSIS
+
+  use AI::Telar;
+
+  my $G   = AI::Telar::Graph->new;
+  my $DSL = AI::Telar::DSL->new($G);
+
+  my $x  = $G->Input(name => 'data', shape => [32, 28, 28, 1]);      # N, H, W, C
+  my $c  = $DSL->Convolution($x, name => 'c1', kernel => [3,3], num_filter => 32, pad => 'SAME', no_bias => 1);
+  my $b  = $DSL->Activation($DSL->BatchNorm($c, name => 'bn1'), name => 'r1', act_type => 'relu');
+  my $p  = $DSL->Pooling($b, name => 'p1', pool_type => 'max', kernel => [2,2]);
+  my $f  = $DSL->FullyConnected($DSL->Dropout($p, name => 'do', p => 0.5), name => 'fc', num_hidden => 10);
+  my $y  = $DSL->Activation($f, name => 'sm', act_type => 'softmax');
+
+  my $m = AI::Telar::Module->new(graph => $G, context => AI::Telar->context);
+
+=head1 DESCRIPCIÓN
+
+Cada método agrega un nodo a un L<AI::Telar::Graph>, registra sus parámetros (con su inicialización) y
+devuelve un símbolo con la forma de salida, así que las formas se verifican mientras se arma el grafo. Las
+formas son NHWC con el batch: C<[N, H, W, C]>. La ejecución, los gradientes y el entrenamiento los hace
+L<AI::Telar::Module>. Las capas de L<AI::Telar::Peras> emiten estas mismas operaciones.
+
+Toda operación recibe C<< name => ... >>; los nombres de los parámetros salen de él (C<< <name>_W >>,
+C<< <name>_b >>, C<< <name>_gamma >>, ...) salvo que se den explícitamente, y dos nodos con los mismos nombres
+de parámetros comparten los pesos.
+
+El grafo se ejecuta en la GPU con algunas fusiones: una ReLU justo después de una convolución, una
+InstanceNorm o una BatchNorm (si es su único consumidor) se incorpora al mismo kernel.
+
+=head1 OPERACIONES
+
+=over 4
+
+=item Convolution($x, num_filter => C, kernel => [3,3], stride => [1,1], pad => 'VALID', dilate => [1,1], no_bias => 0, weight => ..., bias => ...)
+
+C<pad>: C<'VALID'>, C<'SAME'> (regla de TensorFlow: el relleno extra va abajo y a la derecha) o
+C<[arriba, izquierda, abajo, derecha]>. Pesos C<[KH, KW, C_in, C_out]>, inicializados con Xavier; bias en cero.
+
+=item Deconvolution($x, num_filter => C, kernel => [4,4], stride => [2,2], pad => 'SAME', no_bias => 0, impl => 'native')
+
+Convolución transpuesta. Sin C<< impl => 'native' >> se emula con un upsampling 2x por vecino más cercano
+seguido de una convolución.
+
+=item FullyConnected($x, num_hidden => D, flatten => 1, no_bias => 0)
+
+C<y = x W + b>. Con C<< flatten => 1 >> (por defecto, como MXNet) la entrada se aplana primero; con
+C<< flatten => 0 >> actúa sobre el último eje de cada píxel. Se implementa como una convolución 1x1, con
+pesos C<[1, 1, D_entrada, D]>.
+
+=item Pooling($x, pool_type => 'max' | 'avg', kernel => [kh,kw], stride => kernel, pad => 'VALID', count_include_pad => 0, global_pool => 0)
+
+C<< global_pool => 1 >> reduce toda la imagen a C<[N, 1, 1, C]>.
+
+=item BatchNorm($x, eps => 1e-3, momentum => 0.9)
+
+Por canal sobre C<(N, H, W)>. Parámetros C<< <name>_gamma >>, C<< <name>_beta >> y las medias móviles
+C<< <name>_moving_mean >>, C<< <name>_moving_var >> (rol C<moving>, no se entrenan). Estadísticas del batch en
+modo entrenamiento, medias móviles en otro caso.
+
+=item InstanceNorm($x, eps => 1e-5)
+
+Por muestra y canal sobre C<(H, W)>, con C<gamma> y C<beta>.
+
+=item Activation($x, act_type => 'relu' | 'sigmoid' | 'tanh' | 'softmax')
+
+C<softmax> es sobre el último eje.
+
+=item Dropout($x, p => 0.5)
+
+Dropout invertido, solo en modo entrenamiento.
+
+=item ElemwiseAdd($a, $b), Concat($a, $b, axis => 3)
+
+Suma de formas iguales; concatenación por canales (C<ConcatCh> es un alias).
+
+=item Reshape($x, shape => [H, W, C]), Flatten($x)
+
+Cambio de forma por muestra (se admite un C<-1>) y C<[N, H, W, C]> a C<[N, 1, 1, H*W*C]>. Ambas son vistas
+(no copian).
+
+=item L2NormChannels($x, eps => 1e-8)
+
+C<x / sqrt(sum_c x**2 + eps)> por píxel.
+
+=back
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar::DSL> (versión original en inglés), L<AI::Telar::Module::ES>, L<AI::Telar::Peras::ES>.
+
+=cut

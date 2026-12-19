@@ -1,0 +1,145 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::Peras::Tutorial::ES - Peras en pocos minutos: de una primera CNN a tus propios datos
+(traducción al español de L<AI::Telar::Peras::Tutorial>)
+
+=head1 1. UN PRIMER MODELO
+
+Baja MNIST (cuatro archivos) a F<data/mnist>, por ejemplo desde
+L<https://storage.googleapis.com/cvdf-datasets/mnist/>, y ejecuta:
+
+  use strict; use warnings;
+  use PDL;
+  use AI::Telar::Peras qw(:all);
+  use AI::Telar::Data::MNIST qw(load_data);
+
+  set_random_seed(1);
+  my ($x_train, $y_train, $x_test, $y_test) = load_data('data/mnist');
+
+  my $inp = Input(shape => [28, 28, 1]);
+  my $x   = MaxPooling2D(2)->(Conv2D(32, 3, activation => 'relu')->($inp));
+  $x      = MaxPooling2D(2)->(Conv2D(64, 3, activation => 'relu')->($x));
+  my $out = Dense(10, activation => 'softmax')->(Flatten()->($x));
+
+  my $model = Model(inputs => $inp, outputs => $out);
+  $model->summary;
+  $model->compile(optimizer => Adam(learning_rate => 1e-3),
+                  loss => 'sparse_categorical_crossentropy', metrics => ['accuracy']);
+  $model->fit($x_train, $y_train, batch_size => 128, epochs => 3,
+              validation_data => [ $x_test, $y_test ]);
+
+Tres épocas tardan unos segundos cada una en un Mac con Apple Silicon y llegan a cerca de 98,5% de
+accuracy en test.
+
+Qué pasó:
+
+=over 4
+
+=item * C<Input> crea un tensor simbólico. Las formas no incluyen el batch: C<[28, 28, 1]> es alto, ancho, canales.
+
+=item * C<Conv2D(32, 3, ...)> construye una capa; C<< ->($inp) >> la conecta y devuelve un nuevo tensor
+simbólico. Todavía no se calcula nada.
+
+=item * C<Model> reúne todo lo que hay entre la entrada y la salida; C<summary> muestra las capas y el
+número de parámetros.
+
+=item * C<fit> arma el grafo, pone los pesos en la GPU y entrena. Los datos y las etiquetas son ndarrays de
+PDL comunes.
+
+=back
+
+=head1 2. USAR EL MODELO
+
+  my $r = $model->evaluate($x_test, $y_test);          # { loss => ..., accuracy => ... }
+
+  my $p    = $model->predict($x_test->slice('0:9'));   # (10, 10): probabilidades por clase, una fila por imagen
+  my $pred = $p->xchg(0, 1)->maximum_ind;              # (10): clases predichas
+  print "predicho: $pred\nreal:     ", $y_test->slice('0:9'), "\n";
+
+  $model->save('mnist');                              # mnist.json + mnist.params
+  my $igual = load_model('mnist');
+
+PDL reduce a lo largo de la primera dimensión; por eso el C<xchg> antes de C<maximum_ind>.
+
+=head1 3. FORMATO DE LOS DATOS
+
+Por defecto las imágenes son dims PDL C<(N, C, H, W)>, los vectores C<(N, D)> y las etiquetas de clase C<(N)>:
+
+  my $imagenes  = zeroes(float, 1000, 3, 64, 64);   # 1000 imágenes RGB de 64x64
+  my $etiquetas = zeroes(float, 1000);              # índice de clase por imagen
+
+Si tus datos vienen como un buffer C<(N, H, W, C)> al estilo NumPy, en PDL son dims C<(C, W, H, N)>; pasa
+C<< data_format => 'channels_last' >> a C<fit>, C<evaluate> y C<predict> en vez de reordenarlos tú.
+
+=head1 4. ENTRENAR MEJOR
+
+Una red más profunda, con los regularizadores habituales y un schedule de learning rate:
+
+  sub bloque {
+      my ($x, $filtros, $drop) = @_;
+      for (1, 2) {
+          $x = Conv2D($filtros, 3, padding => 'same', use_bias => 0)->($x);   # BatchNorm tiene su propio bias
+          $x = ReLU()->(BatchNormalization()->($x));                          # la ReLU se fusiona en la BN
+      }
+      return Dropout($drop)->(MaxPooling2D(2)->($x));
+  }
+
+  my $inp = Input(shape => [32, 32, 3]);
+  my $x   = bloque(bloque(bloque($inp, 32, 0.2), 64, 0.3), 128, 0.4);
+  my $out = Dense(10, activation => 'softmax')->(GlobalAveragePooling2D()->($x));
+  my $model = Model(inputs => $inp, outputs => $out);
+
+  my $pasos = int(50000 / 128) * 15;
+  $model->compile(
+      optimizer => AdamW(learning_rate => CosineDecay(initial_learning_rate => 1e-4, warmup_target => 3e-3,
+                                                      warmup_steps => int($pasos / 20), decay_steps => $pasos),
+                         weight_decay => 5e-4),
+      loss => 'sparse_categorical_crossentropy', metrics => ['accuracy']);
+
+  $model->fit($x_train, $y_train, batch_size => 128, epochs => 15, validation_data => [ $x_test, $y_test ],
+              callbacks => [ ModelCheckpoint('mejor.params', monitor => 'val_accuracy'),
+                             EarlyStopping(monitor => 'val_accuracy', patience => 5, restore_best_weights => 1) ]);
+
+Es F<examples/train_cifar10_peras.pl>: cerca de 86% en CIFAR-10 en 15 épocas. Dropout y BatchNorm pasan
+solos a modo inferencia en C<evaluate>, C<predict> y la validación.
+
+=head1 5. TUS PROPIOS DATOS: REGRESIÓN CON MÁSCARA
+
+Peras también resuelve regresión de imagen a imagen. Este es un encoder-decoder que limpia imágenes de dos
+canales (por ejemplo el coseno y el seno de una fase interferométrica), entrenado solo donde una máscara vale 1:
+
+  my $inp = Input(shape => [128, 128, 2]);
+  my $e1  = Conv2D(16, 3, padding => 'same', activation => 'relu')->($inp);
+  my $e2  = Conv2D(32, 3, strides => 2, padding => 'same', activation => 'relu')->($e1);
+  my $up  = Conv2DTranspose(16, 4, strides => 2, padding => 'same')->($e2);
+  my $d1  = Conv2D(16, 3, padding => 'same', activation => 'relu')->(Concatenate()->($up, $e1));   # salto
+  my $out = UnitNormalization()->(Conv2D(2, 3, padding => 'same')->($d1));                        # (cos, sin)
+
+  my $model = Model(inputs => $inp, outputs => $out);
+  $model->compile(optimizer => Adam(learning_rate => 1e-3), loss => MaskedMSE(grad_beta => 0.1),
+                  metrics => ['mse', 'mae']);
+  $model->fit($ruidoso, $limpio, sample_weight => $mascara, batch_size => 32, epochs => 100,
+              callbacks => [ EarlyStopping(monitor => 'mse', patience => 5) ]);
+
+Aquí C<$ruidoso> y C<$limpio> son C<(N, 2, 128, 128)> y C<$mascara> es C<(N, 1, 128, 128)>. C<MaskedMSE>
+pondera el error por la máscara y, con C<grad_beta>, penaliza también los errores en los gradientes espaciales.
+
+=head1 6. REPRODUCIBILIDAD
+
+C<set_random_seed($n)> fija la inicialización de los pesos, el barajado, el dropout y el C<random> de PDL.
+Los kernels de GPU son deterministas, así que la misma semilla da el mismo modelo bit a bit.
+
+=head1 7. BAJAR DE NIVEL
+
+Peras arma un grafo de operaciones de L<AI::Telar::DSL> y lo entrena con L<AI::Telar::Module>.
+C<< $model->module >> devuelve ese módulo, y C<< $model->summary_pretty >> muestra sus nodos. Trabaja a ese
+nivel cuando necesites tu propio bucle de entrenamiento, una pérdida a medida o una operación nueva; ver
+L<AI::Telar::ES> para un ejemplo paso a paso.
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar::Peras::ES> (referencia), L<AI::Telar::ES>, L<AI::Telar::Peras::Tutorial> (inglés).
+
+=cut

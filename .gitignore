@@ -1,0 +1,70 @@
+# --- artefactos de compilación (se regeneran con perl Makefile.PL && make) ---
+blib/
+Makefile
+Makefile.old
+MYMETA.json
+MYMETA.yml
+pm_to_blib
+Metal.c
+Metal.bs
+*.o
+*.bundle
+bench/metal_ew_bench
+build.log
+
+# --- logs y salidas de corridas ---
+logs/
+run.log
+
+# --- datos (MNIST se descarga aparte) ---
+/data/
+
+# --- respaldos ---
+*.bak
+*.bkp
+Copia de *
+clean-cache.patch
+
+# --- macOS ---
+.DS_Store
+!lib/AI/Telar/Data/
+docs/tutorial/telar-tutorial.aux
+docs/tutorial/telar-tutorial.log
+docs/tutorial/telar-tutorial.out
+docs/tutorial/telar-tutorial.toc
+docs/tutorial/telar-tutorial.pdf
+
+# --- Python ---
+__pycache__/
+nytprof.out
+nytprof/
+
+# producto de make dist (se regenera)
+AI-Telar-*.tar.gz
+AI-Telar-*/
+
+# carpetas de trabajo, fuera del repositorio
+examples/_github/
+examples/_to_delete/
+docs/
+examples/
+tools/
+test/
+bench/
+aa.pl
+training_metrics_MF.txt
+
+# Salidas de entrenamiento y de compilación
+*.params
+*.onnx
+!t/data/mnist-8.onnx
+*.json
+*.log
+*.bs
+backend-cpu/CPU.c
+hf/
+cifar10_resnet18_norm.txt
+cifar10_resnet18_ref_input.f32
+cifar10_resnet18_ref_output.txt
+gnss_transientes.svg
+oxford_pets_unet_muestras.png

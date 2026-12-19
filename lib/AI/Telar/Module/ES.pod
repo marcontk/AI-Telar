@@ -1,0 +1,126 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::Module::ES - ejecutar, derivar y entrenar un grafo de AI::Telar en la GPU
+(traducción al español de L<AI::Telar::Module>)
+
+=head1 SINOPSIS
+
+  my $m = AI::Telar::Module->new(graph => $G, context => AI::Telar->context);
+  $m->bind(data_shapes => [[ 'data', [32, 28, 28, 1] ]], for_training => 1);
+
+  # alto nivel: fit / predict con un iterador de datos (al estilo MXNet)
+  my $hist = $m->fit(train_data => $iter, eval_data => $iter_val, num_epoch => 10,
+                     optimizer => 'adamw', optimizer_params => { learning_rate => 1e-3, weight_decay => 1e-4 },
+                     loss => 'sparse_categorical_crossentropy', eval_metric => ['accuracy']);
+  my $pred = $m->predict($x_pdl);                     # PDL (N, C, H, W)
+
+  # paso a paso
+  $m->init_optimizer(optimizer => 'adam', lr => 1e-3);
+  my $P = $m->forward({ data => $x }, is_train => 1);
+  my ($loss, $dZ, $acc, $logits) = $m->softmax_ce_loss($P, $y, undef, sparse => 1);
+  $m->backward(seed => { $logits => $dZ });
+  $m->update;
+
+=head1 DESCRIPCIÓN
+
+Un módulo enlaza un grafo con las formas de entrada, crea e inicializa sus parámetros en la GPU, y ejecuta
+el forward, el backward (cada operación tiene un kernel de GPU y una referencia en Perl puro) y el
+optimizador. Los tensores son objetos L<AI::Telar::Tensor> en formato NHWC.
+
+=head1 MÉTODOS
+
+=head2 new(graph => $G, context => $ctx, outputs => [...])
+
+C<outputs> son por defecto los nodos sin consumidores.
+
+=head2 bind(data_shapes => [[ $nombre, [N, H, W, C] ], ...], for_training => 1)
+
+Infiere las formas, registra e inicializa los parámetros (Xavier para los pesos, en el orden del grafo, así
+que C<set_random_seed> lo hace reproducible) y los sube a la GPU.
+
+=head2 forward(\%entradas, is_train => 0, training => is_train)
+
+Las entradas asocian nombres de entrada con Tensors. Devuelve el Tensor de salida (una lista en contexto de
+lista si hay varias salidas). C<is_train> guarda la cinta que necesita C<backward>; C<training> activa el
+comportamiento de entrenamiento (dropout, estadísticas del batch). Perfilado: C<< gpuprof => 1 >> etiqueta el
+tiempo de GPU por nodo para C<AI::Telar::Backend::Metal::gpu_prof_report>; C<< cpuprof => \%h >> acumula el tiempo
+de CPU por tipo de nodo.
+
+=head2 backward(out_grads => [...] | seed => { $id_nodo => $grad }, impl => 'gpu' | 'host', profile => 0)
+
+Propaga hacia atrás desde los gradientes de la salida, o desde gradientes inyectados en nodos internos con
+C<seed>. Devuelve C<< { $parametro => $grad } >> y además deja C<< $m->{grads} >> y C<< $m->{input_grads} >>.
+C<< impl => 'host' >> usa la referencia en Perl puro (para tests). C<profile> 1/2/3 registra el tiempo por
+operación (sincrónico, solo CPU, o etiquetas de GPU).
+
+=head2 mse_mask_loss($P, $T, $M, grad_beta => 0)
+
+MSE con máscara. Devuelve C<($perdida, $dP)>; C<$M> es C<[N, H, W, 1]>. C<grad_beta> suma el error
+enmascarado de los gradientes espaciales.
+
+=head2 softmax_ce_loss($P, $T, $M, sparse => 1, from_logits => 0)
+
+Entropía cruzada fusionada con softmax. Devuelve C<($perdida, $dZ, $accuracy, $id_logits)>. Salvo con
+C<from_logits>, la salida debe ser un C<Activation(softmax)> y la pérdida usa su entrada; el gradiente se
+pasa con C<< backward(seed => { $id_logits => $dZ }) >>. C<$T> son índices de clase (C<[..., 1]>) o filas
+one-hot; C<$M> son pesos opcionales por fila.
+
+=head2 init_optimizer(optimizer => 'adam' | 'adamw' | 'sgd', lr => 1e-3, beta1, beta2, eps, weight_decay)
+
+C<lr> puede ser un número, un objeto schedule con un método C<at($paso)> o una referencia a código.
+
+=head2 update(lr => ...)
+
+Aplica el optimizador a C<< $m->{grads} >>.
+
+=head2 train_step(feeds => {...}, label => $T, mask => $M, loss => 'mse' | 'softmax_ce', ...)
+
+C<forward> + pérdida + C<backward> + C<update>; devuelve la pérdida (y la accuracy con C<softmax_ce> en
+contexto de lista).
+
+=head2 fit(%opciones)
+
+  train_data         => $iter        # reset / next_batch / get_data / get_label (p. ej. PDLIter)
+  eval_data          => $iter_val    # opcional: métricas val_* en cada época
+  num_epoch          => 10
+  optimizer          => 'adam'       # 'adam' | 'adamw' | 'sgd'
+  optimizer_params   => { learning_rate => 1e-3, beta1, beta2, epsilon, weight_decay }
+  loss               => 'masked_mse' # 'masked_mse' | 'mse' | 'sparse_categorical_crossentropy' | 'categorical_crossentropy'
+  loss_params        => { grad_beta => 0.1, from_logits => 0 }
+  eval_metric        => ['mse', 'mae']   # o ['accuracy'] con entropía cruzada
+  early_stopping     => { monitor => 'loss', patience => 5, mode => 'auto' }
+  checkpoint         => 'prefijo'    # escribe prefijo-best.params y prefijo-metrics.txt
+  epoch_begin_callback => sub { my ($epoca) = @_; ... }
+  epoch_end_callback   => sub { my ($epoca, $metricas) = @_; ... }
+  verbose            => 1
+
+Devuelve un hash de arreglos por época (C<loss>, métricas, C<val_*>, C<learning_rate>, C<time>) y C<best_epoch>.
+
+=head2 predict($pdl | $iter)
+
+Inferencia sobre un PDL C<(N, C, H, W)> (el último batch se rellena) o un iterador; devuelve un PDL
+C<(N, C, H, W)>.
+
+=head2 save_params($archivo), load_params($archivo)
+
+Todos los parámetros, incluidas las medias móviles de BatchNorm. Formato: una cabecera
+C<Telar-params 1> y, por parámetro, una línea C<nombre d0 d1 ...> seguida de los float32 en crudo (detalles en
+F<docs/FORMATO.md>).
+
+=head2 set_param($nombre, \@valores)
+
+Reemplaza un parámetro (arreglo plano, del mismo tamaño).
+
+=head1 ATRIBUTOS
+
+C<< $m->{params} >> (nombre a Tensor), C<< $m->{grads} >>, C<< $m->{input_grads} >> y C<< $m->{dropout_seed} >>
+(fija la máscara de dropout, para tests).
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar::Module> (versión original en inglés), L<AI::Telar::DSL::ES>, L<AI::Telar::Data::ES>,
+L<AI::Telar::Peras::ES>.
+
+=cut

@@ -1,0 +1,170 @@
+=encoding UTF-8
+
+=head1 NOMBRE
+
+AI::Telar::ES - deep learning en la GPU (Apple Metal) para Perl y PDL
+(traducción al español de L<AI::Telar>)
+
+=head1 SINOPSIS
+
+Alto nivel, al estilo Keras (L<AI::Telar::Peras>):
+
+  use AI::Telar::Peras qw(:all);
+
+  my $inp = Input(shape => [28, 28, 1]);
+  my $x   = MaxPooling2D(2)->(Conv2D(32, 3, activation => 'relu')->($inp));
+  my $out = Dense(10, activation => 'softmax')->(Flatten()->($x));
+  my $model = Model(inputs => $inp, outputs => $out);
+  $model->compile(optimizer => Adam(learning_rate => 1e-3),
+                  loss => 'sparse_categorical_crossentropy', metrics => ['accuracy']);
+  $model->fit($x_train, $y_train, batch_size => 128, epochs => 5);     # entra PDL, sale PDL
+
+Modelos preentrenados desde ONNX: búsqueda semántica con C<all-MiniLM-L6-v2> (sentence-transformers), sin Python
+(L<AI::Telar::Text::SentenceEncoder>; el modelo se baja una vez y queda en la caché):
+
+  use AI::Telar::Text::SentenceEncoder;
+
+  my $enc  = AI::Telar::Text::SentenceEncoder->new;
+  my @docs = ("A man is eating food.", "A man is riding a horse.", "A cheetah is running behind its prey.");
+  for my $hit ($enc->search("A fast big cat chases an animal", \@docs, top_k => 2)) {
+      printf "%.3f  %s\n", $hit->[1], $docs[ $hit->[0] ];          # el guepardo primero
+  }
+
+Bajo nivel, al estilo MXNet (L<AI::Telar::DSL> y L<AI::Telar::Module>):
+
+  use AI::Telar;
+
+  my $G   = AI::Telar::Graph->new;
+  my $DSL = AI::Telar::DSL->new($G);
+  my $d   = $G->Input(name => 'data', shape => [32, 28, 28, 1]);        # N, H, W, C
+  my $c   = $DSL->Activation($DSL->Convolution($d, name => 'c1', kernel => [3,3], num_filter => 32),
+                             name => 'r1', act_type => 'relu');
+  my $p   = $DSL->Pooling($c, name => 'p1', pool_type => 'max', kernel => [2,2]);
+  $DSL->Activation($DSL->FullyConnected($p, name => 'fc', num_hidden => 10), name => 'sm', act_type => 'softmax');
+
+  my $m = AI::Telar::Module->new(graph => $G, context => AI::Telar->context);
+  $m->bind(data_shapes => [[ 'data', [32, 28, 28, 1] ]], for_training => 1);
+  $m->init_optimizer(optimizer => 'adam', lr => 1e-3);
+
+  my $it = AI::Telar::Data::PDLIter->new(data  => $x_train,                       # PDL (N,1,28,28)
+                                             label => $y_train->dummy(1,1)->dummy(2,1)->dummy(3,1),   # clases (N) -> (N,1,1,1)
+                                             batch_size => 32, shuffle => 1);
+  $it->reset;
+  while ($it->next_batch) {
+      my ($x) = @{ $it->get_data }; my ($y) = @{ $it->get_label };                # tensores en la GPU
+      my $P = $m->forward({ data => $x }, is_train => 1);
+      my ($loss, $dZ, $acc, $logits) = $m->softmax_ce_loss($P, $y, undef, sparse => 1);
+      $m->backward(seed => { $logits => $dZ });
+      $m->update;
+  }
+
+=head1 DESCRIPCIÓN
+
+Telar: I<Tensor Execution Library for Accelerated Research> (biblioteca de ejecución de tensores para
+investigación acelerada).
+
+AI::Telar entrena y ejecuta redes neuronales en Perl, e intercambia los datos como ndarrays de L<PDL>. Tres
+backends comparten un mismo contrato: Metal (macOS: MPS y kernels Metal propios), CUDA (Linux con GPU NVIDIA:
+kernels propios y cuBLAS) y CPU (C puro); el mismo código Perl corre en cualquiera de ellos. Forward, backward,
+pérdidas y pasos del optimizador corren en el dispositivo; una implementación de referencia en Perl puro de
+cada regla del backward sirve de oráculo para los tests.
+
+Hay dos niveles. Peras es una capa opcional sobre el motor, no una dependencia: el motor y la importación ONNX
+(L<AI::Telar::Import::ONNX>) funcionan sin Peras; la exportación a ONNX parte de un modelo de Peras.
+
+=over 4
+
+=item L<AI::Telar::Peras>
+
+La API al estilo Keras: capas, C<Model>, C<compile>/C<fit>/C<evaluate>/C<predict>, optimizadores con
+schedules de learning rate, callbacks, guardar y cargar. Es por donde debería empezar la mayoría.
+Traducción al español: L<AI::Telar::Peras::ES>.
+
+=item L<AI::Telar::DSL>, L<AI::Telar::Graph>, L<AI::Telar::Module>
+
+El nivel de grafo: nodos con nombre (C<Convolution>, C<Pooling>, C<FullyConnected>, C<BatchNorm>, ...),
+enlazado explícito y C<forward>/C<backward>/C<update> paso a paso, más ganchos de perfilado. Sirve para
+bucles de entrenamiento propios, pérdidas a medida y operaciones nuevas. Peras arma este grafo por dentro.
+
+=back
+
+=head2 Qué hay disponible
+
+=over 4
+
+=item Capas
+
+Convolución (con stride, dilatada, padding explícito), convolución transpuesta, densa, flatten/reshape,
+pooling máximo/promedio/global, normalización por batch y por instancia, dropout,
+ReLU/sigmoid/tanh/softmax, suma, concatenación, normalización unitaria (L2).
+
+=item Entrenamiento
+
+Adam, AdamW, SGD; schedules exponencial, coseno (con warmup) y constante por tramos; MSE (opcionalmente
+con máscara), entropía cruzada sparse y categórica con accuracy; early stopping, checkpoints, callbacks de
+learning rate; entrenamiento reproducible con C<set_random_seed>.
+
+=item Datos
+
+L<AI::Telar::Data::PDLIter> (iterador de batches sobre PDL), L<AI::Telar::Data::TileIter>
+(batches de parches cortados de imágenes grandes), L<AI::Telar::Data::ImageFolder> (una carpeta de
+imágenes por clase) y los lectores L<AI::Telar::Data::MNIST> y L<AI::Telar::Data::CIFAR10>.
+
+=item Modelos preentrenados
+
+L<AI::Telar::Import::ONNX> lee modelos ONNX exportados desde PyTorch, TensorFlow, MXNet y otros
+(Perl puro, sin Python) y los ejecuta en la GPU; soporta CNN clásicas como ResNet.
+
+=back
+
+En un Mac con Apple Silicon, los ejemplos entrenan una CNN sobre MNIST hasta cerca de 99% de accuracy en
+test en pocas épocas (unos 4 s por época) y una VGG pequeña sobre CIFAR-10 hasta cerca de 86% en 15 épocas
+(unos 15 s por época).
+
+=head1 FORMATO DE LOS DATOS
+
+Internamente los tensores son NHWC. Los datos PDL usan dims C<(N, C, H, W)> por defecto
+(C<< data_format => 'channels_first' >>); C<'channels_last'> recibe dims C<(C, W, H, N)>, el mismo orden en
+memoria que un arreglo C<(N, H, W, C)> de NumPy. La conversión es automática; ver L<AI::Telar::Data>.
+
+=head1 FUNCIONES
+
+=head2 AI::Telar->context
+
+El contexto Metal por defecto (se inicializa al primer uso).
+
+=head2 AI::Telar::set_random_seed($semilla)
+
+Fija los generadores aleatorios de Perl y de PDL. Los kernels de GPU son deterministas, así que la misma
+semilla reproduce el entrenamiento bit a bit. También lo exporta L<AI::Telar::Peras>.
+
+=head1 REQUISITOS
+
+L<PDL> y un compilador de C. Backend Metal: macOS con GPU Metal (se recomienda Apple Silicon) y las Command
+Line Tools de Xcode; macOS 12 o posterior para la ruta de convolución con MPSGraph. Backend CUDA: Linux con GPU
+NVIDIA y CUDA Toolkit 12 o 13 (C<nvcc>). El backend de CPU se construye siempre.
+
+=head1 VER TAMBIÉN
+
+L<AI::Telar> (versión original en inglés), L<AI::Telar::Peras>, L<AI::Telar::DSL>,
+L<AI::Telar::Module>, L<AI::Telar::Data::PDLIter>, L<AI::Telar::Import::ONNX::ES>.
+
+=head1 NOMBRES DE OTROS PROYECTOS
+
+Keras, PyTorch, MXNet, ONNX, Hugging Face y sentence-transformers se mencionan solo para describir la
+compatibilidad (nombres de capas y argumentos, formatos de archivo) y para comparar resultados con ejemplos
+publicados. AI::Telar es un proyecto independiente, sin afiliación con esos proyectos ni respaldo de ellos o de
+sus dueños.
+
+=head1 AUTOR
+
+Marcelo A. Contreras Kohl
+
+=head1 LICENCIA
+
+Copyright (c) 2025-2026 Marcelo A. Contreras Kohl.
+
+Esta biblioteca es software libre; puede redistribuirse y modificarse bajo los mismos términos
+que Perl (la Licencia Artistic 1.0, o la Licencia Pública General de GNU versión 1 o posterior).
+
+=cut
