@@ -92,4 +92,22 @@ ok(!eval { split_dataset($X, $Y, train => 0.8, val => 0.3); 1 }, "proporciones q
     ok(!eval { split_dataset($X, $Y, groups => [1, 2]); 1 }, "groups de largo distinto: error claro");
 }
 
+# --- shuffle => 0: tramos consecutivos en orden (series de tiempo) ---
+{
+    my $S = sequence(float, 1000, 3);                               # serie (T, F): la fila t vale t en la columna 0
+    my %c = split_dataset($S, undef, train => 0.7, val => 0.15, test => 0.15, shuffle => 0);
+    is_deeply([ map { ($c{$_}{x}->dims)[0] } qw(train val test) ], [700, 150, 150], "shuffle 0: tamaños 70/15/15");
+    is_deeply([ map { [ $c{$_}{index}->at(0), $c{$_}{index}->at(-1) ] } qw(train val test) ],
+              [ [0, 699], [700, 849], [850, 999] ], "shuffle 0: tramos consecutivos en orden");
+    ok(max(abs($c{val}{x}->slice(':,(0)') - (sequence(150) + 700))) == 0, "shuffle 0: x conserva el orden original");
+    ok(!exists $c{train}{y}, "shuffle 0 sin y: las partes no llevan y");
+    my %cy = split_dataset($X, $Y, shuffle => 0);
+    is_deeply([ $cy{train}{y}->sum->sclr, $cy{test}{y}->sum->sclr ], [0, 60], "shuffle 0 con y: no estratifica (y sigue a x)");
+    my $Tn = 420551;                                                # tamaños de Jena Climate
+    my %j = split_dataset(zeroes(byte, $Tn), undef, train => 0.7, val => 0.15, test => 0.15, shuffle => 0);
+    is_deeply([ map { ($j{$_}{x}->dims)[0] } qw(train val test) ], [294385, 63082, 63084], "shuffle 0: misma cuenta que int(0.70 * T)");
+    ok(!eval { split_dataset($X, undef); 1 } && $@ =~ /shuffle => 0/, "sin y y con mezcla: error claro");
+    ok(!eval { split_dataset($X, $Y, shuffle => 0, groups => [ (1) x $N ]); 1 }, "shuffle 0 con groups: error claro");
+}
+
 done_testing();

@@ -112,15 +112,32 @@ sub _perm {
 #   Con la misma semilla, la misma división (no depende de srand).
 #   groups => \@g (un valor por muestra, p. ej. la escena): los grupos no se parten; cada grupo entero va a una
 #   sola parte, hasta acercarse a las proporciones en número de muestras. Con groups no se estratifica.
+#   shuffle => 0: tramos consecutivos en el orden original (series de tiempo: entrenamiento, después validación,
+#   después prueba). No baraja ni estratifica; $y puede ser undef (entonces las partes no llevan y).
 sub split_dataset {
     my ($x, $y, %o) = @_;
-    my $N = ($y->dims)[0];
-    die "split_dataset: x tiene " . ($x->dims)[0] . " muestras e y $N\n" unless ($x->dims)[0] == $N;
+    my $shuffle = $o{shuffle} // 1;
+    die "split_dataset: y es obligatorio salvo con shuffle => 0\n" if !defined $y && $shuffle;
+    die "split_dataset: shuffle => 0 no se combina con groups\n" if !$shuffle && $o{groups};
+    my $N = ($x->dims)[0];
+    die "split_dataset: x tiene $N muestras e y " . ($y->dims)[0] . "\n" if defined $y && ($y->dims)[0] != $N;
     my %r = (train => $o{train} // 0.7, val => $o{val} // 0.15);
     $r{test} = $o{test} // (1 - $r{train} - $r{val});
     die "split_dataset: las proporciones deben ser >= 0 y sumar 1\n"
         if grep({ $_ < 0 } values %r) || abs(List::Util::sum(values %r) - 1) > 1e-6;
     my %idx = map { $_ => [] } qw(train val test);
+    if (!$shuffle) {                                                # tramos consecutivos, sin mezclar
+        my $nt = int($r{train} * $N + 1e-9); my $nv = int($r{val} * $N + 1e-9);
+        my %out;
+        for ([ train => 0, $nt - 1 ], [ val => $nt, $nt + $nv - 1 ], [ test => $nt + $nv, $N - 1 ]) {
+            my ($k, $a, $b) = @$_;
+            next if $b < $a;
+            my $ii = sequence(indx, $b - $a + 1) + $a;
+            $out{$k} = { x => $x->slice("$a:$b")->sever, index => $ii };
+            $out{$k}{y} = $y->slice("$a:$b")->sever if defined $y;
+        }
+        return %out;
+    }
     if (my $grp = $o{groups}) {                                     # división por grupos (p. ej. escenas)
         $grp = [ $grp->list ] if ref($grp) ne 'ARRAY';
         die "split_dataset: groups tiene " . scalar(@$grp) . " valores y hay $N muestras\n" unless @$grp == $N;
@@ -213,6 +230,13 @@ the class proportions. With C<< groups => \@g >> (one value per sample, e.g. the
 whole groups are assigned to a single part, so near-duplicates never end up on both sides; part sizes
 approximate the ratios and stratification is not applied (check the class counts). With a C<seed>, the split is deterministic and does not depend on (or change) Perl's
 global random generator.
+
+With C<< shuffle => 0 >> the parts are consecutive blocks in the original order: the first C<train> fraction,
+then C<val>, then C<test>. Use it for time series, where shuffling before splitting would let the model train on
+data that comes after the data it is validated or tested on. It neither shuffles nor stratifies, cannot be
+combined with C<groups>, and C<$y> may be C<undef> (the parts then carry only C<x> and C<index>):
+
+  my %d = split_dataset($X, undef, train => 0.7, val => 0.15, test => 0.15, shuffle => 0);   # $X: (T, F)
 
 =head2 read_image($path, image_size => [H, W], color_mode => 'rgb', interpolation => 'bilinear')
 

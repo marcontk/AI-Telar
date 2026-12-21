@@ -134,6 +134,13 @@ recortó la imagen) cada grupo entero va a una sola parte, así que no quedan ca
 los tamaños se aproximan a las proporciones y no se estratifica (conviene revisar el conteo de clases). Con C<seed> la división es determinista y no depende del generador
 aleatorio global de Perl (ni lo modifica).
 
+Con C<< shuffle => 0 >> las partes son tramos consecutivos en el orden original: la primera fracción C<train>,
+después C<val> y después C<test>. Sirve para series de tiempo, donde barajar antes de dividir dejaría que el
+modelo entrene con datos posteriores a los que se usan para validarlo o probarlo. No baraja ni estratifica, no se
+combina con C<groups> y C<$y> puede ser C<undef> (las partes llevan entonces solo C<x> e C<index>):
+
+  my %d = split_dataset($X, undef, train => 0.7, val => 0.15, test => 0.15, shuffle => 0);   # $X: (T, F)
+
 C<read_image($ruta, image_size => [H, W], color_mode => 'rgb', interpolation => 'bilinear')> devuelve
 C<($bytes, $H, $W)>: muestras de 8 bits fila a fila (RGB intercalado). Con C<< interpolation => 'nearest' >> se
 redimensiona copiando el píxel más cercano, como hace falta con las máscaras de clases.
