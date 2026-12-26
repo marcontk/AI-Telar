@@ -48,6 +48,7 @@ MAKEPOST
     XS           => { 'CUDA.xs' => 'CUDA.c' },
     CC           => $cxx,
     CCFLAGS      => "-x c++ $Config{ccflags} -std=c++17 -Wall -Wextra -O3 $DEF",   # CUDA.c es C++ (como CPU.c)
+    OPTIMIZE     => '-O3',                             # si no, el optimize de Perl (-O2 -g) se agrega despues y gana
     LD           => $cxx,
     LDDLFLAGS    => "$Config{lddlflags} -Wl,-rpath,$LIB",
     OBJECT       => 'CUDA$(OBJ_EXT) cuda_impl$(OBJ_EXT) cpu_bridge$(OBJ_EXT)',   # cpu_bridge: puente a CPU (C1)

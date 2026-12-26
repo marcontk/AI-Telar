@@ -63,6 +63,8 @@ my %common = (
   DISTNAME     => 'AI-Telar',
   VERSION_FROM => 'lib/AI/Telar.pm',              # AI::Telar::Backend::Metal debe tener la misma versión (XS_VERSION)
   DIR          => ['backend-cpu', ($HAS_NVCC ? 'backend-cuda' : ())],   # CPU (B3) siempre; CUDA (C1) si hay nvcc
+  OPTIMIZE           => '-O3',      # el padre lo propaga a backend-cpu y backend-cuda (PASTHRU) y manda
+                                    # sobre el que ellos fijen; sin esto rige el de Perl (-O2 -g)
   MIN_PERL_VERSION   => '5.020',
   CONFIGURE_REQUIRES => { 'ExtUtils::MakeMaker' => '6.64' },
   PREREQ_PM => {
@@ -123,6 +125,7 @@ my %metal = (
 # Otro sistema: sin XS en este directorio (MakeMaker compilaría Metal.xs si lo encuentra); el XS es el de backend-cpu
 my %no_metal = (
   NAME    => 'AI::Telar',
+  LD      => ($ENV{CXX} // 'c++'),   # viaja por PASTHRU a backend-cpu/backend-cuda, que enlazan C++
   XS      => {},
   C       => [],
   H       => [],

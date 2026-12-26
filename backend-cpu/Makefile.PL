@@ -35,10 +35,12 @@ MAKEPOST
     CC           => $cxx,
     CCFLAGS      => "-x c++ $Config{ccflags} -std=c++17 -Wall -Wextra -O3 $DEF"   # CPU.c es C++ (como Metal.c es Objective-C++)
                     . ($^O eq 'darwin' ? ' -Wno-duplicate-decl-specifier' : ''),   # XS_EXTERNAL (clang en C++)
+    OPTIMIZE     => '-O3',                             # si no, el optimize de Perl (-O2 -g) se agrega despues y gana
     LD           => $cxx,
     LDDLFLAGS    => $Config{lddlflags},                 # explícito: si no, MakeMaker hereda el del padre (frameworks de Metal)
     OBJECT       => 'CPU$(OBJ_EXT) cpu_impl$(OBJ_EXT)',
-    LIBS         => ['-lm'],                            # expf, tanhf (activaciones)
+    LIBS         => [ $^O eq 'darwin' ? '-lm' : '-lstdc++ -lm' ],   # expf/tanhf; libstdc++ porque CPU.c se compila como C++
+                                                        # (en macOS lo pone clang++; ahi -lstdc++ ya no existe)
     INC          => '-I. -I..',
     INST_LIB     => '../blib/lib',                      # el blib de la distribución: también si este Makefile se
     INST_ARCHLIB => '../blib/arch',                     # regenera solo (sin el padre), como al cambiar este archivo
