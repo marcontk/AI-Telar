@@ -9,6 +9,10 @@ use Config;
 # make
 # ===========================
 
+# Windows no esta soportado: los backends usan banderas de gcc/clang. La cadena exacta "OS unsupported"
+# es la que los probadores de CPAN reconocen para calificar NA en vez de llenar la pagina de informes rojos.
+die "OS unsupported\n" if $^O eq 'MSWin32';
+
 # ---- Plataforma (B5, 2026-11-27): macOS construye los backends Metal y CPU; otro sistema, solo el de CPU ----
 my $MAC = $^O eq 'darwin';
 my $SDK = '';
