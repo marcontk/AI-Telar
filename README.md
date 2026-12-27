@@ -178,7 +178,7 @@ backend: `TELAR_BACKEND=cpu prove -b t/`. The full suite passes on:
 
 ## Licence
 
-Copyright 2025-2026 Marcelo A. Contreras Kohl.
+Copyright 2025-2026 Marcelo C.K..
 
 This library is free software; you may redistribute it and/or modify it under the same terms as Perl
 itself, that is, at your option, either the GNU General Public License version 1 or any later
@@ -186,4 +186,4 @@ version, or the Artistic License 1.0. See the `LICENSE` file for the full text a
 
 ## Author
 
-Marcelo A. Contreras Kohl
+Marcelo C.K.

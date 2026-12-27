@@ -158,11 +158,11 @@ sus dueños.
 
 =head1 AUTOR
 
-Marcelo A. Contreras Kohl
+Marcelo C.K.
 
 =head1 LICENCIA
 
-Copyright (c) 2025-2026 Marcelo A. Contreras Kohl.
+Copyright (c) 2025-2026 Marcelo C.K..
 
 Esta biblioteca es software libre; puede redistribuirse y modificarse bajo los mismos términos
 que Perl (la Licencia Artistic 1.0, o la Licencia Pública General de GNU versión 1 o posterior).

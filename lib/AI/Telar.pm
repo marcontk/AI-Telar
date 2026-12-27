@@ -225,11 +225,11 @@ independent project, not affiliated with or endorsed by those projects or their 
 
 =head1 AUTHOR
 
-Marcelo A. Contreras Kohl
+Marcelo C.K.
 
 =head1 LICENSE
 
-Copyright (c) 2025-2026 Marcelo A. Contreras Kohl.
+Copyright (c) 2025-2026 Marcelo C.K..
 
 This library is free software; you can redistribute it and/or modify it under the same terms as
 Perl itself (the Artistic License 1.0, or the GNU General Public License version 1 or later).

@@ -101,7 +101,7 @@ L<AI::Telar::Backend::Metal::Tensor>
 
 =head1 AUTHOR
 
-Marcelo Contreras <marcontk@gmail.com>
+Marcelo C.K. <marcontk@gmail.com>
 
 =head1 COPYRIGHT AND LICENSE
 

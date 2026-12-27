@@ -84,7 +84,7 @@ my %common = (
   TEST_REQUIRES => { 'Test::More' => '0.98', 'File::Temp' => 0, 'Test::Exception' => 0 },   # t/01-basic.t
 
   ABSTRACT_FROM => 'lib/AI/Telar.pm',
-  AUTHOR       => 'Marcelo A. Contreras Kohl <marcontk@gmail.com>',
+  AUTHOR       => 'Marcelo C.K. <marcontk@gmail.com>',
   LICENSE      => 'perl_5',
   META_MERGE   => {
     'meta-spec' => { version => 2 },
