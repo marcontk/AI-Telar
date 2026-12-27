@@ -1,5 +1,15 @@
 Revision history for AI-Telar
 
+0.11  (unreleased)
+        - Text::SentenceEncoder: model downloads now verify the server's TLS certificate
+          (HTTP::Tiny verify_SSL => 1; HTTP::Tiny before 0.083 does not verify by default,
+          CVE-2023-31486), and curl/wget are limited to HTTPS.
+        - Text::SentenceEncoder: all-MiniLM-L6-v2 is downloaded from a fixed commit of its
+          Hugging Face repository instead of main, and the SHA-256 of model.onnx and
+          vocab.txt is checked before the files enter the cache and when cached files are
+          loaded. New options revision and sha256 give the same guarantees for other models;
+          without them, downloads from main print a warning.
+
 0.10  2026-12-17
         - Initial release.
         - Three compute backends behind one interface: Apple Metal, CUDA and a portable CPU

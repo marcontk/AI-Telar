@@ -5,6 +5,7 @@
 use strict; use warnings;
 use Test::More;
 use File::Temp qw(tempdir);
+use File::Path ();
 use AI::Telar::Text::SentenceEncoder;
 
 # 1. nombres -> repositorio y carpeta de la caché
@@ -25,7 +26,29 @@ use AI::Telar::Text::SentenceEncoder;
     like($@, qr/falta .*model\.onnx y download => 0/, 'download => 0: dice qué archivo falta');
 }
 
-# 3. búsqueda semántica (con el modelo local)
+# 3. integridad (sin red): revisión fija y hashes del modelo por omisión, SHA-256 de un archivo, y un archivo
+#    alterado en la caché se rechaza al cargar
+{
+    my $k = $AI::Telar::Text::SentenceEncoder::KNOWN{'sentence-transformers/all-MiniLM-L6-v2'};
+    like($k->{revision}, qr/^[0-9a-f]{40}$/, 'modelo por omisión: revisión fija (commit), no main');
+    like($k->{sha256}{$_}, qr/^[0-9a-f]{64}$/, "modelo por omisión: SHA-256 de $_") for 'model.onnx', 'vocab.txt';
+
+    my $tmp = tempdir(CLEANUP => 1);
+    open my $fh, '>', "$tmp/x.bin" or die; binmode $fh; print $fh "abc"; close $fh;
+    is(AI::Telar::Text::SentenceEncoder::_sha256_file("$tmp/x.bin"),
+       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', '_sha256_file: SHA-256 de "abc"');
+
+    local $ENV{TELAR_HOME} = tempdir(CLEANUP => 1);
+    my (undef, $cd) = AI::Telar::Text::SentenceEncoder::_resolve('all-MiniLM-L6-v2');
+    File::Path::make_path($cd);
+    for my $f ('model.onnx', 'vocab.txt') { open my $o, '>', "$cd/$f" or die; print $o "alterado\n"; close $o }
+    ok(!eval { AI::Telar::Text::SentenceEncoder->new('all-MiniLM-L6-v2', download => 0); 1 }, 'caché alterada: se rechaza');
+    like($@, qr/no coincide con el SHA-256 esperado/, 'caché alterada: dice que el hash no coincide');
+    ok(!eval { AI::Telar::Text::SentenceEncoder->new('all-MiniLM-L6-v2', revision => 'x/../y', download => 0); 1 },
+       'revision inválida: error');
+}
+
+# 4. búsqueda semántica (con el modelo local)
 my ($dir) = grep { -s "$_/model.onnx" && -s "$_/vocab.txt" }
             ('data/minilm', AI::Telar::Text::SentenceEncoder::cache_dir() . '/sentence-transformers__all-MiniLM-L6-v2');
 SKIP: {

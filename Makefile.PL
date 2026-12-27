@@ -74,6 +74,7 @@ my %common = (
   PREREQ_PM => {
     'PDL'                    => '2.0',
     'JSON::PP'               => 0,
+    'Digest::SHA'            => 0,   # Text::SentenceEncoder: SHA-256 de los modelos bajados
     'List::Util'             => '1.33',
     'Scalar::Util'           => 0,
     'POSIX'                  => 0,

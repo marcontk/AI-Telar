@@ -16,9 +16,21 @@ use AI::Telar::Import::ONNX;
 use AI::Telar::Text::WordPiece;
 use File::Path ();
 use File::Spec;
+use Digest::SHA ();
 
 our $DEFAULT_MODEL = 'sentence-transformers/all-MiniLM-L6-v2';
 our $HF_BASE       = 'https://huggingface.co';
+
+# Modelos conocidos: una revisión fija del repositorio de Hugging Face (no 'main', que puede cambiar) y el SHA-256 de cada
+# archivo. Lo que se baja se compara con estos hashes antes de entrar a la caché, y lo que ya está en la caché se
+# comprueba al cargarlo. Revisión y hashes verificados el 2026-12-27.
+our %KNOWN = (
+    'sentence-transformers/all-MiniLM-L6-v2' => {
+        revision => '1110a243fdf4706b3f48f1d95db1a4f5529b4d41',
+        sha256   => { 'model.onnx' => '6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452',
+                      'vocab.txt'  => '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3' },
+    },
+);
 
 # Carpeta de la caché de modelos: $TELAR_HOME/models, o ~/.cache/telar/models ($XDG_CACHE_HOME si está definida)
 sub cache_dir {
@@ -37,37 +49,67 @@ sub _resolve {
     return ($repo, File::Spec->catdir(cache_dir(), $d));
 }
 
+sub _sha256_file {
+    my ($file) = @_;
+    my $d = Digest::SHA->new(256);
+    $d->addfile($file, 'b');
+    return $d->hexdigest;
+}
+
 # Baja $url a $file (vía un temporal: un corte no deja un archivo a medias). HTTP::Tiny si tiene SSL; si no, curl o wget.
+# Siempre verifica el certificado TLS del servidor (verify_SSL => 1; curl y wget lo hacen por omisión). Con $sha256,
+# el archivo bajado se compara con ese hash y solo entra a la caché si coincide.
 sub _download {
-    my ($url, $file) = @_;
+    my ($url, $file, $sha256) = @_;
     my $tmp = "$file.part";
+    unlink $tmp;
     print STDERR "SentenceEncoder: bajando $url\n";
     require HTTP::Tiny;
     if (HTTP::Tiny->can_ssl) {
-        my $r = HTTP::Tiny->new(agent => 'AI-Telar')->mirror($url, $tmp);
+        my $r = HTTP::Tiny->new(agent => 'AI-Telar', verify_SSL => 1)->mirror($url, $tmp);
         die "SentenceEncoder: no se pudo bajar $url: $r->{status} $r->{reason}\n" unless $r->{success};
-    } elsif (system('curl', '-fsSL', '-o', $tmp, $url) == 0 || system('wget', '-q', '-O', $tmp, $url) == 0) {
+    } elsif (system('curl', '-fsSL', '--proto', '=https', '-o', $tmp, $url) == 0
+             || system('wget', '-q', '--https-only', '-O', $tmp, $url) == 0) {
     } else {
         unlink $tmp;
         die "SentenceEncoder: no se pudo bajar $url (HTTP::Tiny sin SSL, y curl y wget fallaron).\n"
           . "  Instala IO::Socket::SSL, o baja el archivo a mano a $file\n";
+    }
+    if (defined $sha256) {
+        my $got = _sha256_file($tmp);
+        if (lc $got ne lc $sha256) {
+            unlink $tmp;
+            die "SentenceEncoder: el SHA-256 de $url no coincide (esperado $sha256, recibido $got); no se guardó.\n";
+        }
     }
     rename $tmp, $file or die "SentenceEncoder: no puedo renombrar $tmp: $!\n";
 }
 
 sub new {
     my ($class, $dir, %o) = @_;
-    ($dir, %o) = (undef, $dir, %o) if defined $dir && @_ % 2 == 1 && !ref $dir && $dir =~ /^(model|vocab|batch_size|max_length|normalize|round|do_lower_case|download)$/;
+    ($dir, %o) = (undef, $dir, %o) if defined $dir && @_ % 2 == 1 && !ref $dir && $dir =~ /^(model|vocab|batch_size|max_length|normalize|round|do_lower_case|download|revision|sha256)$/;
     $dir //= $DEFAULT_MODEL;
     if (!-d $dir && !defined $o{model}) {                            # nombre de un modelo: la caché, o bajarlo
         my ($repo, $cd) = _resolve($dir);
+        my $known = $KNOWN{$repo};
+        my $rev   = $o{revision} // ($known ? $known->{revision} : 'main');
+        die "SentenceEncoder: revision '$rev' no es válida\n" unless $rev =~ m{^[\w.-]+$};
+        my %sum = ($known && $rev eq $known->{revision} ? %{ $known->{sha256} } : (), %{ $o{sha256} // {} });
         my %f = ('model.onnx' => 'onnx/model.onnx', 'vocab.txt' => 'vocab.txt');
         for my $k (sort keys %f) {
             my $file = File::Spec->catfile($cd, $k);
-            next if -s $file;
+            if (-s $file) {                                          # ya en la caché: se comprueba si hay hash
+                if (defined $sum{$k} && lc _sha256_file($file) ne lc $sum{$k}) {
+                    die "SentenceEncoder: $file no coincide con el SHA-256 esperado ($sum{$k}).\n"
+                      . "  Bórralo para que se baje de nuevo, o pasa una carpeta verificada a mano.\n";
+                }
+                next;
+            }
             die "SentenceEncoder: falta $file y download => 0\n" if defined $o{download} && !$o{download};
+            warn "SentenceEncoder: $repo se baja de '$rev' sin SHA-256 para comprobar $k;"
+               . " para fijarlo, pasa revision => '<commit>' y sha256 => { '$k' => '...' }\n" unless defined $sum{$k};
             File::Path::make_path($cd);
-            _download("$HF_BASE/$repo/resolve/main/$f{$k}", $file);
+            _download("$HF_BASE/$repo/resolve/$rev/$f{$k}", $file, $sum{$k});
         }
         $dir = $cd;
     }
@@ -164,13 +206,21 @@ batch length, turns C<attention_mask> into a mask input and fuses LayerNorm and 
 (padding excluded), L2-normalized: the mean pooling of sentence-transformers. Tested with
 C<sentence-transformers/all-MiniLM-L6-v2> (C<onnx/model.onnx>): similarities match the published ones to 4 decimals.
 Options: C<max_length> (256), C<round> (batch length rounded up to a multiple, 16; one network per length is kept),
-C<normalize> (1), C<model>, C<vocab>, C<do_lower_case>, C<download> (1; 0 forbids downloading).
+C<normalize> (1), C<model>, C<vocab>, C<do_lower_case>, C<download> (1; 0 forbids downloading), C<revision> and
+C<sha256> (see below).
 
 C<new> takes a folder with C<model.onnx> and C<vocab.txt>, or the name of a Hugging Face model (C<all-MiniLM-L6-v2>,
 or C<org/name>; without an argument, C<sentence-transformers/all-MiniLM-L6-v2>). A name is looked up in the cache
 (C<$TELAR_HOME/models>, or C<~/.cache/telar/models>) and, the first time, C<onnx/model.onnx> and C<vocab.txt> are
 downloaded from the model's repository (L<HTTP::Tiny> with SSL, or C<curl> / C<wget>). The model must have a BERT
 WordPiece tokenizer (a C<vocab.txt>) and an ONNX export in C<onnx/model.onnx>, as the sentence-transformers models do.
+
+Downloads always verify the server's TLS certificate (C<verify_SSL =E<gt> 1> in HTTP::Tiny, the default in curl and
+wget). For C<sentence-transformers/all-MiniLM-L6-v2> the files come from a fixed commit of the repository, not from
+C<main>, and their SHA-256 is checked before they enter the cache; files already in the cache are checked when the
+model is loaded. For other models pass C<revision =E<gt> '<commit>'> and C<sha256 =E<gt> { 'model.onnx' =E<gt> '...',
+'vocab.txt' =E<gt> '...' }> to get the same guarantees; without them the files come from C<main> unchecked, with a
+warning. In production you can also download and verify the files yourself and pass the folder to C<new>.
 
 C<search($query, \@texts | $embeddings, top_k =E<gt> 5)> returns the C<top_k> most similar documents as
 C<[index, cosine]> pairs, best first. Pass the embeddings PDL from C<encode> to search the same documents many times.
