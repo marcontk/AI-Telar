@@ -154,11 +154,12 @@ One backend per process: the first of `metal`, `cuda`, `cpu` that loads, or the 
 `TELAR_BACKEND=cpu`, `use AI::Telar backend => 'cpu'` or `AI::Telar::Backend::set_backend('cpu')`.
 `AI::Telar::Backend::name()` tells you which one is running.
 
-On CUDA, an operation that does not yet have its own kernel is computed by the CPU backend
-rather than failing, and that path is counted. Run with `TELAR_CUDA_BRIDGE=1` and the process
-reports on exit each bridged operation by name and a total, so you can tell whether any part
-of your own workload left the GPU. The full test suite on an RTX 5090 reports
-`bridge: TOTAL 0`: nothing was bridged in 6,307 tests.
+Every operation in the backend contract has its own CUDA kernel. A kernel can still decline a
+particular case, most often when the GPU runs out of memory, and the CPU backend then computes
+that step instead of the run failing. This path is counted, not silent: with
+`TELAR_CUDA_BRIDGE=1` the process reports on exit each bridged operation by name and a total,
+so you can tell whether any part of your own workload left the GPU. The full test suite on an
+RTX 5090 reports `bridge: TOTAL 0`: nothing was bridged in 6,307 tests.
 
 ## Tests
 
