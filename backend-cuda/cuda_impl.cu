@@ -175,10 +175,10 @@ static void cu_bridge_report(void)
     if (!e || !*e || *e == '0') return;
     unsigned long tot = 0;
     for (int i = 0; i < CU_BRIDGE_MAX && g_bridge_name[i]; ++i) {
-        fprintf(stderr, "[Telar CUDA] puente: %s %lu\n", g_bridge_name[i], g_bridge_n[i]);
+        fprintf(stderr, "[Telar CUDA] bridge: %s %lu\n", g_bridge_name[i], g_bridge_n[i]);
         tot += g_bridge_n[i];
     }
-    fprintf(stderr, "[Telar CUDA] puente: TOTAL %lu\n", tot);          /* siempre: distingue 0 de "no se informó" */
+    fprintf(stderr, "[Telar CUDA] bridge: TOTAL %lu\n", tot);          /* siempre: distingue 0 de "no se informó" */
 }
 
 extern "C" void mf_backend_finalize(void)
