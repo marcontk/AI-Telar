@@ -159,7 +159,7 @@ particular case, most often when the GPU runs out of memory, and the CPU backend
 that step instead of the run failing. This path is counted, not silent: with
 `TELAR_CUDA_BRIDGE=1` the process reports on exit each bridged operation by name and a total,
 so you can tell whether any part of your own workload left the GPU. The full test suite on an
-RTX 5090 reports `bridge: TOTAL 0`: nothing was bridged in 6,307 tests.
+RTX 5090 reports `bridge: TOTAL 0`: nothing was bridged in 6,340 tests.
 
 ## Tests
 
@@ -174,6 +174,7 @@ backend: `TELAR_BACKEND=cpu prove -b t/`. The full suite passes on:
 | MacBook Air M5 (Apple Silicon, unified memory) | Metal |
 | Mac Pro 2013 (Xeon E5-2697 v2, 2 GB AMD FirePro D300, discrete GPU) | Metal |
 | NVIDIA RTX 5090 (Linux, CUDA 13.2 and 13.3) | CUDA |
+| NVIDIA RTX 4090 (Linux, CUDA 13.4) | CUDA |
 | any of the above | CPU |
 
 ## Documentation
